@@ -1,0 +1,6 @@
+{
+  "name": "NOVANTÉ Skincare",
+  "description": "Осознанный уход за кожей — премиальный интернет-магазин профессиональной и корейской косметики в Кыргызстане.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

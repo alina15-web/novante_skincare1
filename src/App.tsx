@@ -1,0 +1,110 @@
+import React from 'react';
+import { StoreProvider, useStore } from './context/StoreContext';
+import { AdminView } from './components/AdminView';
+import { AiAssistantDrawer } from './components/AiAssistantDrawer';
+import { CartDrawer } from './components/CartDrawer';
+import { CatalogView } from './components/CatalogView';
+import { HomeView } from './components/HomeView';
+import { InstagramView } from './components/InstagramView';
+import {
+  Footer,
+  Header,
+  SearchModal,
+  WhatsAppPreviewModal,
+} from './components/Layout';
+import { LuxuryView } from './components/LuxuryView';
+import { ProductDetailView } from './components/ProductDetailView';
+import { StoresView } from './components/StoresView';
+
+function AppShell() {
+  const { route, loading, error, refreshStore, gmpQuotaExceeded } = useStore();
+
+  const renderPage = () => {
+    if (route === '/' || route === '') {
+      return <HomeView />;
+    }
+    if (route === '/catalog') {
+      return <CatalogView />;
+    }
+    if (route.startsWith('/catalog/')) {
+      const slug = decodeURIComponent(route.replace('/catalog/', '').split('?')[0]);
+      return <CatalogView initialCategorySlug={slug} />;
+    }
+    if (route.startsWith('/product/')) {
+      const slug = decodeURIComponent(route.replace('/product/', '').split('?')[0]);
+      return <ProductDetailView slug={slug} />;
+    }
+    if (route === '/luxury') {
+      return <LuxuryView />;
+    }
+    if (route === '/stores') {
+      return <StoresView />;
+    }
+    if (route === '/instagram') {
+      return <InstagramView />;
+    }
+    if (route === '/favorites') {
+      return <CatalogView favoritesOnly />;
+    }
+    if (route === '/admin') {
+      return <AdminView />;
+    }
+    return <HomeView />;
+  };
+
+  return (
+    <div className="flex min-h-screen flex-col bg-[#F3F6F4] text-[#0E2B26]">
+      {gmpQuotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
+
+      <Header />
+
+      {loading ? (
+        <div className="flex flex-1 items-center justify-center py-28">
+          <p className="text-sm tracking-widest uppercase text-[#153E38]">NOVANTÉ...</p>
+        </div>
+      ) : error ? (
+        <div className="flex flex-1 flex-col items-center justify-center px-4 py-24 text-center">
+          <p className="text-sm text-red-700">{error}</p>
+          <button
+            type="button"
+            onClick={() => void refreshStore()}
+            className="mt-4 bg-[#153E38] px-6 py-2.5 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#10312C]"
+          >
+            Повторить
+          </button>
+        </div>
+      ) : (
+        <div className="flex-1">{renderPage()}</div>
+      )}
+
+      <Footer />
+      <CartDrawer />
+      <AiAssistantDrawer />
+      <SearchModal />
+      <WhatsAppPreviewModal />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <StoreProvider>
+      <AppShell />
+    </StoreProvider>
+  );
+}

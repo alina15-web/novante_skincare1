@@ -1,0 +1,1259 @@
+import { GoogleGenAI, Type } from '@google/genai';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import dotenv from 'dotenv';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { createServer as createViteServer } from 'vite';
+import {
+  getDb,
+  getMediaFile,
+  hashPassword,
+  saveDb,
+  saveMediaFile,
+  verifyPasswordHash,
+} from './server/db';
+import type {
+  Banner,
+  Brand,
+  Category,
+  InstagramPost,
+  Language,
+  Order,
+  OrderItem,
+  OrderStatus,
+  Product,
+  PromoCode,
+  Review,
+  StoreBranch,
+} from './src/types/store';
+import {
+  calculateCartTotals,
+  formatBranchPublicAddress,
+  isAllowedBrandOrCategoryName,
+} from './src/utils/commerce';
+
+dotenv.config();
+
+const PORT = 3000;
+const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
+fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+
+// Session signing key: uses process.env.SESSION_SECRET when present, or a secure ephemeral random key.
+const SESSION_SECRET =
+  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
+    ? process.env.SESSION_SECRET.trim()
+    : crypto.randomBytes(32).toString('hex');
+
+const TOKEN_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
+
+function createAdminToken(): string {
+  const payload = JSON.stringify({
+    role: 'admin',
+    exp: Date.now() + TOKEN_TTL_MS,
+    nonce: crypto.randomBytes(8).toString('hex'),
+  });
+  const encoded = Buffer.from(payload).toString('base64url');
+  const signature = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${signature}`;
+}
+
+function verifyAdminToken(token: string): boolean {
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [encoded, signature] = parts;
+  if (!encoded || !signature) return false;
+
+  const expected = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(encoded)
+    .digest('base64url');
+
+  const sigBuf = Buffer.from(signature);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length) return false;
+  if (!crypto.timingSafeEqual(sigBuf, expBuf)) return false;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8')) as {
+      role?: string;
+      exp?: number;
+    };
+    return parsed.role === 'admin' && typeof parsed.exp === 'number' && parsed.exp > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function requireAdmin(req: Request, res: Response, next: NextFunction): void {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Требуется авторизация администратора.' });
+    return;
+  }
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!verifyAdminToken(token)) {
+    res.status(401).json({ error: 'Сессия администратора недействительна или истекла.' });
+    return;
+  }
+  next();
+}
+
+function sanitizeBranchesForPublic(branches: StoreBranch[]): StoreBranch[] {
+  return branches.map((b) => ({
+    ...b,
+    houseNumber: b.houseNumberVerified ? b.houseNumber : '',
+    adminVerificationNote: undefined,
+  }));
+}
+
+async function fetchInstagramGraphPosts(): Promise<{
+  connected: boolean;
+  posts: InstagramPost[];
+}> {
+  const accessToken = process.env.INSTAGRAM_ACCESS_TOKEN?.trim();
+  if (!accessToken) {
+    return { connected: false, posts: [] };
+  }
+
+  try {
+    const url = new URL('https://graph.instagram.com/me/media');
+    url.searchParams.set(
+      'fields',
+      'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp'
+    );
+    url.searchParams.set('limit', '12');
+    url.searchParams.set('access_token', accessToken);
+
+    const response = await fetch(url.toString());
+    if (!response.ok) {
+      console.error('Instagram Graph API error:', response.status);
+      return { connected: false, posts: [] };
+    }
+
+    const json = (await response.json()) as {
+      data?: Array<{
+        id: string;
+        caption?: string;
+        media_type?: string;
+        media_url?: string;
+        thumbnail_url?: string;
+        permalink?: string;
+        timestamp?: string;
+      }>;
+    };
+
+    const posts: InstagramPost[] = (json.data || [])
+      .filter((item) => item.media_url || item.thumbnail_url)
+      .map((item) => ({
+        id: `ig-api-${item.id}`,
+        mediaUrl:
+          item.media_type === 'VIDEO' && item.thumbnail_url
+            ? item.thumbnail_url
+            : item.media_url || item.thumbnail_url || '',
+        caption: item.caption || '',
+        permalink: item.permalink || 'https://www.instagram.com/novante.skincare/',
+        mediaType:
+          item.media_type === 'VIDEO'
+            ? 'REELS'
+            : item.media_type === 'CAROUSEL_ALBUM'
+              ? 'CAROUSEL'
+              : 'IMAGE',
+        publishedAt: item.timestamp || new Date().toISOString(),
+        source: 'graph_api',
+      }));
+
+    return { connected: true, posts };
+  } catch (err) {
+    console.error('Failed to query Instagram Graph API:', err);
+    return { connected: false, posts: [] };
+  }
+}
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '25mb' }));
+  app.use('/uploads', express.static(UPLOADS_DIR));
+
+  // Persistent database-backed media endpoint (with disk fallback)
+  app.get('/api/media/:filename', (req: Request, res: Response) => {
+    const safeName = path.basename(req.params.filename || '');
+    if (!safeName || safeName !== req.params.filename) {
+      res.status(400).send('Invalid filename');
+      return;
+    }
+
+    const stored = getMediaFile(safeName);
+    if (stored) {
+      res.setHeader('Content-Type', stored.mimeType);
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.send(stored.data);
+      return;
+    }
+
+    const diskPath = path.resolve(UPLOADS_DIR, safeName);
+    if (diskPath.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(diskPath)) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.sendFile(diskPath);
+      return;
+    }
+
+    res.status(404).send('Image not found');
+  });
+
+  // Public bootstrap payload
+  app.get('/api/bootstrap', async (_req: Request, res: Response) => {
+    const db = getDb();
+    const graphResult = await fetchInstagramGraphPosts();
+    const combinedPosts = [...graphResult.posts, ...db.instagramPosts];
+
+    res.json({
+      brands: db.brands,
+      categories: [...db.categories].sort((a, b) => a.sortOrder - b.sortOrder),
+      products: db.products.filter((p) => p.isPublished !== false),
+      branches: sanitizeBranchesForPublic(db.branches),
+      banners: db.banners.filter((b) => b.active),
+      reviews: db.reviews.filter((r) => r.approved),
+      instagramPosts: combinedPosts,
+      instagramGraphConnected: graphResult.connected,
+      promoCodes: db.promoCodes.filter((p) => p.active),
+      settings: db.settings,
+    });
+  });
+
+  // Instagram dedicated endpoint
+  app.get('/api/instagram/posts', async (_req: Request, res: Response) => {
+    const db = getDb();
+    const graphResult = await fetchInstagramGraphPosts();
+    res.json({
+      graphConnected: graphResult.connected,
+      posts: [...graphResult.posts, ...db.instagramPosts],
+      handle: db.settings.instagramHandle,
+      profileUrl: db.settings.instagramUrl,
+    });
+  });
+
+  // Submit review
+  app.post('/api/reviews', (req: Request, res: Response) => {
+    const { productId, authorName, rating, comment } = req.body as {
+      productId?: string;
+      authorName?: string;
+      rating?: number;
+      comment?: string;
+    };
+
+    if (!productId || !authorName?.trim() || !comment?.trim()) {
+      res.status(400).json({ error: 'Заполните имя, товар и текст отзыва.' });
+      return;
+    }
+
+    const db = getDb();
+    const productExists = db.products.some((p) => p.id === productId);
+    if (!productExists) {
+      res.status(404).json({ error: 'Товар не найден.' });
+      return;
+    }
+
+    const safeRating = Math.min(5, Math.max(1, Math.round(Number(rating) || 5)));
+    const newReview: Review = {
+      id: `rev-${crypto.randomUUID().slice(0, 8)}`,
+      productId,
+      authorName: authorName.trim().slice(0, 60),
+      rating: safeRating,
+      comment: comment.trim().slice(0, 800),
+      approved: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    db.reviews.unshift(newReview);
+    saveDb(db);
+    res.status(201).json({ review: newReview });
+  });
+
+  // Create order (server validates prices, stock, and totals)
+  app.post('/api/orders', (req: Request, res: Response) => {
+    const {
+      customerName,
+      customerPhone,
+      branchId,
+      deliveryType,
+      deliveryAddress,
+      comment,
+      promoCode,
+      items,
+      lang,
+    } = req.body as {
+      customerName?: string;
+      customerPhone?: string;
+      branchId?: string;
+      deliveryType?: 'pickup' | 'delivery';
+      deliveryAddress?: string;
+      comment?: string;
+      promoCode?: string;
+      items?: Array<{ productId: string; quantity: number }>;
+      lang?: Language;
+    };
+
+    if (!customerName?.trim() || customerName.trim().length < 2) {
+      res.status(400).json({ error: 'Укажите ваше имя.' });
+      return;
+    }
+    const cleanPhone = (customerPhone || '').replace(/\s+/g, ' ').trim();
+    if (cleanPhone.replace(/\D/g, '').length < 9) {
+      res.status(400).json({ error: 'Укажите корректный номер телефона.' });
+      return;
+    }
+    if (!Array.isArray(items) || items.length === 0) {
+      res.status(400).json({ error: 'Корзина пуста.' });
+      return;
+    }
+
+    const db = getDb();
+    const safeLang: Language = lang === 'kg' ? 'kg' : 'ru';
+    const orderItems: OrderItem[] = [];
+
+    for (const reqItem of items) {
+      const product = db.products.find(
+        (p) => p.id === reqItem.productId && p.isPublished !== false
+      );
+      const qty = Math.floor(Number(reqItem.quantity) || 0);
+      if (!product || qty <= 0) {
+        res.status(400).json({ error: 'Один из товаров в корзине недоступен.' });
+        return;
+      }
+      if (product.stock < qty) {
+        res.status(400).json({
+          error: `Недостаточно товара «${product.name[safeLang]}» в наличии (осталось ${product.stock}).`,
+        });
+        return;
+      }
+      orderItems.push({
+        productId: product.id,
+        productName: product.name[safeLang],
+        brandName: product.brandName,
+        priceKgs: product.priceKgs,
+        quantity: qty,
+      });
+    }
+
+    const mode = deliveryType === 'delivery' ? 'delivery' : 'pickup';
+    if (mode === 'delivery' && !deliveryAddress?.trim()) {
+      res.status(400).json({ error: 'Укажите адрес доставки по Бишкеку.' });
+      return;
+    }
+
+    const branch = db.branches.find((b) => b.id === branchId) || db.branches[0];
+    const branchDisplay = `${branch.name[safeLang]} (${formatBranchPublicAddress(branch, safeLang)})`;
+    const branchLabel =
+      mode === 'delivery'
+        ? safeLang === 'kg'
+          ? `Бишкек боюнча жеткирүү — ${branchDisplay}`
+          : `Доставка по Бишкеку — ${branchDisplay}`
+        : branchDisplay;
+
+    const totals = calculateCartTotals(items, db.products, {
+      promoCodeInput: promoCode,
+      promoCodes: db.promoCodes,
+      deliveryType: mode,
+      settings: db.settings,
+    });
+
+    // Decrement product stock
+    for (const item of orderItems) {
+      const prod = db.products.find((p) => p.id === item.productId);
+      if (prod) {
+        prod.stock = Math.max(0, prod.stock - item.quantity);
+      }
+    }
+
+    const orderNumber = `NV-${String(1001 + db.orders.length)}`;
+    const newOrder: Order = {
+      id: `ord-${crypto.randomUUID().slice(0, 8)}`,
+      orderNumber,
+      customerName: customerName.trim().slice(0, 80),
+      customerPhone: cleanPhone.slice(0, 32),
+      branchId: branch.id,
+      branchLabel,
+      deliveryType: mode,
+      deliveryAddress: deliveryAddress?.trim().slice(0, 200),
+      comment: comment?.trim().slice(0, 300),
+      promoCode: totals.appliedPromo?.code,
+      subtotalKgs: totals.subtotalKgs,
+      discountKgs: totals.discountKgs,
+      deliveryFeeKgs: totals.deliveryFeeKgs,
+      totalKgs: totals.totalKgs,
+      items: orderItems,
+      status: 'new',
+      createdAt: new Date().toISOString(),
+    };
+
+    db.orders.unshift(newOrder);
+    saveDb(db);
+    res.status(201).json({ order: newOrder });
+  });
+
+  // Server-side Google Gemini AI Beauty Assistant
+  app.post('/api/ai/chat', async (req: Request, res: Response) => {
+    const { messages, language } = req.body as {
+      messages?: Array<{ role: 'user' | 'assistant'; text: string }>;
+      language?: Language;
+    };
+
+    if (!Array.isArray(messages) || messages.length === 0) {
+      res.status(400).json({ error: 'Сообщение не может быть пустым.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'Сервис AI-консультанта временно недоступен: не настроен ключ GEMINI_API_KEY на сервере.',
+      });
+      return;
+    }
+
+    const db = getDb();
+    const safeLang: Language = language === 'kg' ? 'kg' : 'ru';
+
+    const catalogSnapshot = db.products
+      .filter((p) => p.isPublished !== false)
+      .map((p) => ({
+        id: p.id,
+        nameRu: p.name.ru,
+        nameKg: p.name.kg,
+        brand: p.brandName,
+        categories: p.categorySlugs,
+        priceKgs: p.priceKgs,
+        volume: p.volume || '',
+        stock: p.stock,
+        inStock: p.stock > 0,
+        isLuxury: p.isLuxury,
+      descriptionRu: p.description.ru,
+      descriptionKg: p.description.kg,
+      howToUseRu: p.howToUse.ru,
+      howToUseKg: p.howToUse.kg,
+      ingredientsProvided: p.ingredients?.trim() ? p.ingredients.trim() : null,
+      skinTypes: p.skinTypes,
+    }));
+
+    const branchesSnapshot = sanitizeBranchesForPublic(db.branches).map((b) => ({
+      nameRu: b.name.ru,
+      nameKg: b.name.kg,
+      addressRu: formatBranchPublicAddress(b, 'ru'),
+      addressKg: formatBranchPublicAddress(b, 'kg'),
+      hoursRu: b.hours.ru,
+      hoursKg: b.hours.kg,
+    }));
+
+    const officialWhatsapp = db.settings.whatsappNumber || '+996777660601';
+    const whatsappDigits = officialWhatsapp.replace(/\D/g, '') || '996777660601';
+
+    const systemInstruction = `
+Ты — NOVANTÉ AI BEAUTY ASSISTANT, персональный beauty-консультант премиального магазина косметики NOVANTÉ Skincare в Бишкеке (Кыргызстан).
+Слоган бренда: «Осознанный уход за кожей!».
+
+ЯЗЫК ОБЩЕНИЯ:
+- Сейчас выбран язык интерфейса: ${safeLang === 'kg' ? 'КЫРГЫЗСКИЙ (отвечай на кыргызском языке, если клиент не пишет явно на русском)' : 'РУССКИЙ (отвечай на русском языке, или на кыргызском, если клиент пишет на кыргызском)'}.
+- Свободно общайся как на русском, так и на кыргызском языке.
+
+СТРОГИЕ ПРАВИЛА ЧЕСТНОСТИ И БЕЗОПАСНОСТИ:
+1. Используй ТОЛЬКО реальные товары из каталога ниже. НИКОГДА не выдумывай названия товаров, цены, наличие на складе или составы (INCI), если в каталоге указано ingredientsProvided: null (честно скажи, что точный состав можно уточнить у консультанта в бутике или менеджера в WhatsApp).
+2. Не выдумывай лечебные свойства и медицинские диагнозы. При серьёзных дерматологических проблемах (тяжёлое акне, дерматит, розацеа, аллергия, воспаления) обязательно деликатно рекомендуй обратиться к врачу-дерматологу.
+3. Помогай определить тип кожи по ответам клиента (задавай уточняющие вопросы, если данных мало), подбирай утренний и вечерний уход из доступных в наличии товаров, сравнивай средства, указывай точные цены в сомах и наличие.
+4. Отвечай на вопросы о магазинах, графике работы (ежедневно с 10:00 до 21:00), самовывозе и доставке по Бишкеку (бесплатно от ${db.settings.freeDeliveryThresholdKgs} сом, иначе ${db.settings.deliveryFeeKgs} сом). Используй только актуальные адреса филиалов из списка ниже.
+5. Если клиент хочет оформить заказ, уточнить индивидуальные детали или пообщаться с живым менеджером, укажи официальный WhatsApp магазина: ${officialWhatsapp} (https://wa.me/${whatsappDigits}) и напомни о возможности оформить заказ на сайте или через WhatsApp.
+6. Возвращай ответ в JSON: { "reply": "твой вежливый структурированный ответ", "recommendedProductIds": ["id_товара_из_каталога"] }. Включай в recommendedProductIds только те товары из каталога, которые ты реально рекомендуешь в этом ответе.
+
+АКТУАЛЬНЫЙ КАТАЛОГ МАГАЗИНА:
+${JSON.stringify(catalogSnapshot)}
+
+АДРЕСА ФИЛИАЛОВ:
+${JSON.stringify(branchesSnapshot)}
+
+КОНТАКТЫ МЕНЕДЖЕРА:
+WhatsApp: ${officialWhatsapp} (https://wa.me/${whatsappDigits})
+Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
+`;
+
+    const formattedTranscript = messages
+      .slice(-12)
+      .map((m) => `${m.role === 'user' ? 'Клиент' : 'Консультант'}: ${m.text}`)
+      .join('\n\n');
+
+    const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    let lastError: unknown = null;
+
+    for (const modelName of candidateModels) {
+      try {
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents: formattedTranscript,
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                reply: {
+                  type: Type.STRING,
+                  description: 'Helpful beauty consultation reply in Russian or Kyrgyz.',
+                },
+                recommendedProductIds: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: 'Exact IDs of recommended products from the catalog.',
+                },
+              },
+              required: ['reply', 'recommendedProductIds'],
+            },
+          },
+        });
+
+        const rawText = (response.text || '').trim();
+        const parsed = JSON.parse(rawText) as {
+          reply?: string;
+          recommendedProductIds?: string[];
+        };
+
+        const validIds = new Set(db.products.map((p) => p.id));
+        const safeRecommendedIds = Array.isArray(parsed.recommendedProductIds)
+          ? parsed.recommendedProductIds.filter((id) => validIds.has(id)).slice(0, 4)
+          : [];
+
+        res.json({
+          reply:
+            parsed.reply ||
+            (safeLang === 'kg'
+              ? 'Териңиздин түрүн жана кам көрүү максатыңызды жазып кетсеңиз, ылайыктуу каражаттарды тандап берем.'
+              : 'Подскажите, пожалуйста, какой у вас тип кожи и какие задачи ухода для вас приоритетны?'),
+          recommendedProductIds: safeRecommendedIds,
+        });
+        return;
+      } catch (err) {
+        lastError = err;
+        console.warn(`Gemini API error with model ${modelName}:`, err);
+      }
+    }
+
+    console.error('Gemini API exhausted candidate models:', lastError);
+    res.status(503).json({
+      error:
+        safeLang === 'kg'
+          ? 'AI-консультант азыр жогорку жүктөмдө иштеп жатат. Бир нече секунддан кийин кайра аракет кылыңыз же WhatsApp аркылуу кайрылыңыз.'
+          : 'AI-консультант сейчас испытывает временную нагрузку. Пожалуйста, повторите запрос через несколько секунд или свяжитесь с консультантом в WhatsApp.',
+    });
+  });
+
+  // Admin auth status
+  app.get('/api/admin/auth-status', (_req: Request, res: Response) => {
+    const db = getDb();
+    const envPass = process.env.ADMIN_PASSWORD?.trim();
+    if (envPass) {
+      res.json({ configured: true, mode: 'env' });
+      return;
+    }
+    res.json({
+      configured: Boolean(db.adminAuth.passwordHash),
+      mode: db.adminAuth.passwordHash ? 'claimed' : 'unclaimed',
+    });
+  });
+
+  // First-run atomic admin password setup (only when ADMIN_PASSWORD env is unset and no hash claimed yet)
+  app.post('/api/admin/setup', (req: Request, res: Response) => {
+    const envPass = process.env.ADMIN_PASSWORD?.trim();
+    if (envPass) {
+      res.status(403).json({ error: 'Пароль администратора уже задан в настройках сервера.' });
+      return;
+    }
+
+    const db = getDb();
+    if (db.adminAuth.passwordHash) {
+      res.status(409).json({ error: 'Пароль администратора уже настроен. Выполните вход.' });
+      return;
+    }
+
+    const { password } = req.body as { password?: string };
+    if (!password || password.length < 6) {
+      res.status(400).json({ error: 'Пароль должен содержать минимум 6 символов.' });
+      return;
+    }
+
+    db.adminAuth.passwordHash = hashPassword(password);
+    saveDb(db);
+
+    res.json({ token: createAdminToken() });
+  });
+
+  // Admin login
+  app.post('/api/admin/login', (req: Request, res: Response) => {
+    const { password } = req.body as { password?: string };
+    if (!password) {
+      res.status(400).json({ error: 'Введите пароль.' });
+      return;
+    }
+
+    const envPass = process.env.ADMIN_PASSWORD?.trim();
+    const db = getDb();
+
+    if (envPass) {
+      const a = Buffer.from(password);
+      const b = Buffer.from(envPass);
+      const valid = a.length === b.length && crypto.timingSafeEqual(a, b);
+      if (!valid) {
+        res.status(401).json({
+          error:
+            'Неверный пароль администратора. Сейчас активен пароль из настройки ADMIN_PASSWORD (Settings → Secrets).',
+        });
+        return;
+      }
+      res.json({ token: createAdminToken() });
+      return;
+    }
+
+    if (!db.adminAuth.passwordHash) {
+      res.status(409).json({ error: 'Пароль ещё не создан. Настройте его на первом экране.' });
+      return;
+    }
+
+    if (!verifyPasswordHash(password, db.adminAuth.passwordHash)) {
+      res.status(401).json({ error: 'Неверный пароль администратора.' });
+      return;
+    }
+
+    res.json({ token: createAdminToken() });
+  });
+
+  // Admin change password (authenticated)
+  app.post('/api/admin/change-password', requireAdmin, (req: Request, res: Response) => {
+    const envPass = process.env.ADMIN_PASSWORD?.trim();
+    if (envPass) {
+      res.status(403).json({
+        error: 'Пароль задан через переменную окружения ADMIN_PASSWORD — измените его в Secrets.',
+      });
+      return;
+    }
+
+    const { newPassword } = req.body as { newPassword?: string };
+    if (!newPassword || newPassword.length < 6) {
+      res.status(400).json({ error: 'Новый пароль должен содержать минимум 6 символов.' });
+      return;
+    }
+
+    const db = getDb();
+    db.adminAuth.passwordHash = hashPassword(newPassword);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // Admin protected dashboard fetch
+  app.get('/api/admin/dashboard', requireAdmin, async (_req: Request, res: Response) => {
+    const db = getDb();
+    const graphResult = await fetchInstagramGraphPosts();
+    const completedOrActiveOrders = db.orders.filter((o) => o.status !== 'cancelled');
+    const totalRevenueKgs = completedOrActiveOrders.reduce((sum, o) => sum + o.totalKgs, 0);
+    const averageCheckKgs =
+      completedOrActiveOrders.length > 0
+        ? Math.round(totalRevenueKgs / completedOrActiveOrders.length)
+        : 0;
+
+    res.json({
+      brands: db.brands,
+      categories: db.categories,
+      products: db.products,
+      branches: db.branches,
+      banners: db.banners,
+      instagramPosts: db.instagramPosts,
+      instagramGraphConnected: graphResult.connected,
+      reviews: db.reviews,
+      promoCodes: db.promoCodes,
+      orders: db.orders,
+      settings: db.settings,
+      analytics: {
+        totalRevenueKgs,
+        ordersCount: db.orders.length,
+        averageCheckKgs,
+        lowStockCount: db.products.filter((p) => p.stock <= 5).length,
+      },
+    });
+  });
+
+  // Secure image upload (JSON base64 payload, MIME + size checked, persisted in SQLite & disk)
+  app.post('/api/upload', requireAdmin, (req: Request, res: Response) => {
+    const { filename, mimeType, dataBase64 } = req.body as {
+      filename?: string;
+      mimeType?: string;
+      dataBase64?: string;
+    };
+
+    const mimeToExt: Record<string, string> = {
+      'image/jpeg': '.jpg',
+      'image/jpg': '.jpg',
+      'image/png': '.png',
+      'image/webp': '.webp',
+      'image/avif': '.avif',
+    };
+
+    const normalizedMime = mimeType?.toLowerCase() || '';
+    const ext = mimeToExt[normalizedMime];
+    if (!ext || !dataBase64) {
+      res.status(400).json({ error: 'Допустимы только изображения JPG, PNG, WEBP или AVIF.' });
+      return;
+    }
+
+    const base64Clean = dataBase64.includes(',') ? dataBase64.split(',')[1] : dataBase64;
+    const buffer = Buffer.from(base64Clean, 'base64');
+    if (buffer.length === 0 || buffer.length > 15 * 1024 * 1024) {
+      res.status(400).json({ error: 'Размер изображения не должен превышать 15 МБ.' });
+      return;
+    }
+
+    const safeStem = (filename || 'image')
+      .replace(/\.[^/.]+$/, '')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 32);
+    const finalName = `${safeStem || 'img'}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}${ext}`;
+    const resolvedTarget = path.resolve(UPLOADS_DIR, finalName);
+
+    if (!resolvedTarget.startsWith(UPLOADS_DIR + path.sep)) {
+      res.status(400).json({ error: 'Некорректное имя файла.' });
+      return;
+    }
+
+    saveMediaFile(finalName, normalizedMime === 'image/jpg' ? 'image/jpeg' : normalizedMime, buffer);
+    fs.writeFileSync(resolvedTarget, buffer);
+    res.json({ url: `/api/media/${finalName}` });
+  });
+
+  // Admin: Products CRUD
+  app.post('/api/admin/products', requireAdmin, (req: Request, res: Response) => {
+    const body = req.body as Partial<Product>;
+    const ruName = body.name?.ru?.trim() || body.name?.kg?.trim() || '';
+    const kgName = body.name?.kg?.trim() || ruName;
+    if (!ruName || typeof body.priceKgs !== 'number' || Number.isNaN(body.priceKgs)) {
+      res.status(400).json({ error: 'Укажите название товара и цену в сомах.' });
+      return;
+    }
+    if (!isAllowedBrandOrCategoryName(ruName)) {
+      res.status(400).json({ error: 'Название товара не соответствует политике ассортимента NOVANTÉ.' });
+      return;
+    }
+
+    const db = getDb();
+    const brand =
+      db.brands.find((b) => b.slug === body.brandSlug) ||
+      db.brands[0];
+    if (!brand) {
+      res.status(400).json({ error: 'Выбранный бренд не найден.' });
+      return;
+    }
+
+    const id = `prod-${crypto.randomUUID().slice(0, 8)}`;
+    const slug = `${brand.slug}-${Date.now()}`;
+    const selectedCats = Array.isArray(body.categorySlugs) && body.categorySlugs.length > 0
+      ? body.categorySlugs
+      : ['korean-cosmetics'];
+    const newProduct: Product = {
+      id,
+      slug,
+      sku: body.sku?.trim() || `NV-${Date.now().toString().slice(-5)}`,
+      name: {
+        ru: ruName,
+        kg: kgName,
+      },
+      brandSlug: brand.slug,
+      brandName: brand.name,
+      categorySlugs: Array.from(new Set([...selectedCats, brand.slug])),
+      priceKgs: Math.max(0, Math.round(body.priceKgs)),
+      oldPriceKgs: body.oldPriceKgs ? Math.max(0, Math.round(body.oldPriceKgs)) : undefined,
+      volume: body.volume?.trim() || '',
+      imageUrl: body.imageUrl?.trim() || '/src/assets/images/product_veranum_serum_1796293318243.jpg',
+      description: {
+        ru: body.description?.ru?.trim() || body.description?.kg?.trim() || '',
+        kg: body.description?.kg?.trim() || body.description?.ru?.trim() || '',
+      },
+      ingredients: body.ingredients?.trim() || '',
+      howToUse: {
+        ru: body.howToUse?.ru?.trim() || body.howToUse?.kg?.trim() || '',
+        kg: body.howToUse?.kg?.trim() || body.howToUse?.ru?.trim() || '',
+      },
+      stock: Math.max(0, Math.floor(Number(body.stock) || 0)),
+      isLuxury: Boolean(body.isLuxury),
+      isBestseller: Boolean(body.isBestseller),
+      isNew: body.isNew !== undefined ? Boolean(body.isNew) : true,
+      isPublished: body.isPublished !== undefined ? Boolean(body.isPublished) : true,
+      isSample: false,
+      skinTypes: Array.isArray(body.skinTypes) ? body.skinTypes : ['all'],
+      concerns: Array.isArray(body.concerns) ? body.concerns : [],
+      createdAt: new Date().toISOString(),
+    };
+
+    db.products.unshift(newProduct);
+    saveDb(db);
+    res.status(201).json({ product: newProduct });
+  });
+
+  app.put('/api/admin/products/:id', requireAdmin, (req: Request, res: Response) => {
+    const db = getDb();
+    const index = db.products.findIndex((p) => p.id === req.params.id);
+    if (index === -1) {
+      res.status(404).json({ error: 'Товар не найден.' });
+      return;
+    }
+
+    const existing = db.products[index];
+    const body = req.body as Partial<Product>;
+    const brand = body.brandSlug ? db.brands.find((b) => b.slug === body.brandSlug) : undefined;
+    const candidateName = body.name?.ru?.trim() || body.name?.kg?.trim();
+    if (candidateName && !isAllowedBrandOrCategoryName(candidateName)) {
+      res.status(400).json({ error: 'Название товара не соответствует политике ассортимента NOVANTÉ.' });
+      return;
+    }
+
+    const updated: Product = {
+      ...existing,
+      sku: body.sku !== undefined ? body.sku.trim() : existing.sku,
+      name: body.name
+        ? {
+            ru: body.name.ru?.trim() || body.name.kg?.trim() || existing.name.ru,
+            kg: body.name.kg?.trim() || body.name.ru?.trim() || existing.name.kg,
+          }
+        : existing.name,
+      brandSlug: brand ? brand.slug : existing.brandSlug,
+      brandName: brand ? brand.name : existing.brandName,
+      categorySlugs: Array.isArray(body.categorySlugs) ? body.categorySlugs : existing.categorySlugs,
+      priceKgs: typeof body.priceKgs === 'number' ? Math.max(0, Math.round(body.priceKgs)) : existing.priceKgs,
+      oldPriceKgs: body.oldPriceKgs !== undefined ? (body.oldPriceKgs ? Math.round(body.oldPriceKgs) : undefined) : existing.oldPriceKgs,
+      volume: body.volume !== undefined ? body.volume.trim() : existing.volume,
+      imageUrl: body.imageUrl?.trim() || existing.imageUrl,
+      description: body.description
+        ? {
+            ru: body.description.ru?.trim() ?? existing.description.ru,
+            kg: body.description.kg?.trim() ?? existing.description.kg,
+          }
+        : existing.description,
+      ingredients: body.ingredients !== undefined ? body.ingredients.trim() : existing.ingredients,
+      howToUse: body.howToUse
+        ? {
+            ru: body.howToUse.ru?.trim() ?? existing.howToUse.ru,
+            kg: body.howToUse.kg?.trim() ?? existing.howToUse.kg,
+          }
+        : existing.howToUse,
+      stock: typeof body.stock === 'number' ? Math.max(0, Math.floor(body.stock)) : existing.stock,
+      isLuxury: body.isLuxury !== undefined ? Boolean(body.isLuxury) : existing.isLuxury,
+      isBestseller: body.isBestseller !== undefined ? Boolean(body.isBestseller) : existing.isBestseller,
+      isNew: body.isNew !== undefined ? Boolean(body.isNew) : existing.isNew,
+      isPublished:
+        body.isPublished !== undefined
+          ? Boolean(body.isPublished)
+          : existing.isPublished !== false,
+      isSample: body.isSample !== undefined ? Boolean(body.isSample) : false,
+    };
+
+    db.products[index] = updated;
+    saveDb(db);
+    res.json({ product: updated });
+  });
+
+  app.post('/api/admin/products/clear-samples', requireAdmin, (_req: Request, res: Response) => {
+    const db = getDb();
+    const before = db.products.length;
+    db.products = db.products.filter((p) => !p.isSample);
+    const removedCount = before - db.products.length;
+    saveDb(db);
+    res.json({ removedCount, remainingCount: db.products.length });
+  });
+
+  app.delete('/api/admin/products/:id', requireAdmin, (req: Request, res: Response) => {
+    const db = getDb();
+    db.products = db.products.filter((p) => p.id !== req.params.id);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // Admin: Categories & Brands
+  app.post('/api/admin/categories', requireAdmin, (req: Request, res: Response) => {
+    const { nameRu, nameKg, descriptionRu } = req.body as {
+      nameRu?: string;
+      nameKg?: string;
+      descriptionRu?: string;
+    };
+    if (!nameRu?.trim() || !isAllowedBrandOrCategoryName(nameRu)) {
+      res.status(400).json({ error: 'Укажите допустимое название категории.' });
+      return;
+    }
+    const db = getDb();
+    const slug = nameRu
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9а-яё]+/gi, '-')
+      .replace(/^-|-$/g, '') || `cat-${Date.now()}`;
+    const newCat: Category = {
+      id: `cat-${crypto.randomUUID().slice(0, 6)}`,
+      slug,
+      name: { ru: nameRu.trim(), kg: nameKg?.trim() || nameRu.trim() },
+      description: { ru: descriptionRu?.trim() || '', kg: descriptionRu?.trim() || '' },
+      sortOrder: db.categories.length + 1,
+    };
+    db.categories.push(newCat);
+    saveDb(db);
+    res.status(201).json({ category: newCat });
+  });
+
+  app.delete('/api/admin/categories/:id', requireAdmin, (req: Request, res: Response) => {
+    const db = getDb();
+    db.categories = db.categories.filter((c) => c.id !== req.params.id);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/brands', requireAdmin, (req: Request, res: Response) => {
+    const { name, origin, descriptionRu } = req.body as {
+      name?: string;
+      origin?: string;
+      descriptionRu?: string;
+    };
+    if (!name?.trim() || !isAllowedBrandOrCategoryName(name)) {
+      res.status(400).json({ error: 'Укажите допустимое название бренда.' });
+      return;
+    }
+    const db = getDb();
+    const newBrand: Brand = {
+      id: `brand-${crypto.randomUUID().slice(0, 6)}`,
+      slug: name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      name: name.trim().toUpperCase(),
+      origin: origin?.trim() || 'Республика Корея',
+      description: { ru: descriptionRu?.trim() || '', kg: descriptionRu?.trim() || '' },
+      isFeatured: true,
+    };
+    db.brands.push(newBrand);
+    saveDb(db);
+    res.status(201).json({ brand: newBrand });
+  });
+
+  app.delete('/api/admin/brands/:id', requireAdmin, (req: Request, res: Response) => {
+    const db = getDb();
+    db.brands = db.brands.filter((b) => b.id !== req.params.id);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // Admin: Orders
+  app.patch('/api/admin/orders/:id', requireAdmin, (req: Request, res: Response) => {
+    const { status } = req.body as { status?: OrderStatus };
+    const allowed: OrderStatus[] = ['new', 'confirmed', 'ready', 'completed', 'cancelled'];
+    if (!status || !allowed.includes(status)) {
+      res.status(400).json({ error: 'Недопустимый статус заказа.' });
+      return;
+    }
+    const db = getDb();
+    const order = db.orders.find((o) => o.id === req.params.id);
+    if (!order) {
+      res.status(404).json({ error: 'Заказ не найден.' });
+      return;
+    }
+    order.status = status;
+    saveDb(db);
+    res.json({ order });
+  });
+
+  // Admin: Branches CRUD (create, edit, photo update/remove, delete)
+  app.post('/api/admin/branches', requireAdmin, (req: Request, res: Response) => {
+    const body = req.body as Partial<StoreBranch>;
+    const nameRu = body.name?.ru?.trim() || body.name?.kg?.trim() || '';
+    const nameKg = body.name?.kg?.trim() || nameRu;
+    if (!nameRu) {
+      res.status(400).json({ error: 'Укажите название филиала.' });
+      return;
+    }
+
+    const streetRu = body.streetAddress?.ru?.trim() || body.streetAddress?.kg?.trim() || '';
+    const streetKg = body.streetAddress?.kg?.trim() || streetRu;
+    const houseNumber = body.houseNumber?.trim() || '';
+    const landmarkRu = body.mallOrLandmark?.ru?.trim() || body.mallOrLandmark?.kg?.trim() || '';
+    const landmarkKg = body.mallOrLandmark?.kg?.trim() || landmarkRu;
+    const cityRu = body.city?.ru?.trim() || 'Бишкек, Кыргызстан';
+    const cityKg = body.city?.kg?.trim() || cityRu;
+    const hoursRu = body.hours?.ru?.trim() || 'Ежедневно с 10:00 до 21:00';
+    const hoursKg = body.hours?.kg?.trim() || 'Күн сайын саат 10:00дөн 21:00гө чейин';
+
+    const db = getDb();
+    const newBranch: StoreBranch = {
+      id: `branch-${crypto.randomUUID().slice(0, 6)}`,
+      name: { ru: nameRu, kg: nameKg },
+      mallOrLandmark: { ru: landmarkRu, kg: landmarkKg },
+      streetAddress: { ru: streetRu, kg: streetKg },
+      houseNumber,
+      houseNumberVerified: body.houseNumberVerified !== undefined ? Boolean(body.houseNumberVerified) : true,
+      city: { ru: cityRu, kg: cityKg },
+      hours: { ru: hoursRu, kg: hoursKg },
+      mapSearchQuery:
+        body.mapSearchQuery?.trim() ||
+        [streetRu, houseNumber, cityRu].filter(Boolean).join(', '),
+      imageUrl: body.imageUrl?.trim() || '',
+    };
+
+    db.branches.push(newBranch);
+    saveDb(db);
+    res.status(201).json({ branch: newBranch });
+  });
+
+  app.put('/api/admin/branches/:id', requireAdmin, (req: Request, res: Response) => {
+    const db = getDb();
+    const branch = db.branches.find((b) => b.id === req.params.id);
+    if (!branch) {
+      res.status(404).json({ error: 'Филиал не найден.' });
+      return;
+    }
+    const body = req.body as Partial<StoreBranch>;
+    if (body.name) {
+      branch.name = {
+        ru: body.name.ru?.trim() || body.name.kg?.trim() || branch.name.ru,
+        kg: body.name.kg?.trim() || body.name.ru?.trim() || branch.name.kg,
+      };
+    }
+    if (body.mallOrLandmark) {
+      branch.mallOrLandmark = {
+        ru: body.mallOrLandmark.ru?.trim() ?? branch.mallOrLandmark.ru,
+        kg: body.mallOrLandmark.kg?.trim() ?? branch.mallOrLandmark.kg,
+      };
+    }
+    if (body.streetAddress) {
+      branch.streetAddress = {
+        ru: body.streetAddress.ru?.trim() ?? branch.streetAddress.ru,
+        kg: body.streetAddress.kg?.trim() ?? branch.streetAddress.kg,
+      };
+    }
+    if (body.city) {
+      branch.city = {
+        ru: body.city.ru?.trim() || branch.city.ru,
+        kg: body.city.kg?.trim() || branch.city.kg,
+      };
+    }
+    if (body.houseNumber !== undefined) branch.houseNumber = body.houseNumber.trim();
+    if (body.houseNumberVerified !== undefined) {
+      branch.houseNumberVerified = Boolean(body.houseNumberVerified);
+    }
+    if (body.hours) {
+      branch.hours = {
+        ru: body.hours.ru?.trim() || branch.hours.ru,
+        kg: body.hours.kg?.trim() || branch.hours.kg,
+      };
+    }
+    if (body.mapSearchQuery !== undefined) branch.mapSearchQuery = body.mapSearchQuery.trim();
+    if (body.imageUrl !== undefined) branch.imageUrl = body.imageUrl.trim();
+    saveDb(db);
+    res.json({ branch });
+  });
+
+  app.delete('/api/admin/branches/:id', requireAdmin, (req: Request, res: Response) => {
+    const db = getDb();
+    if (db.branches.length <= 1) {
+      res.status(400).json({ error: 'Должен остаться хотя бы один действующий филиал.' });
+      return;
+    }
+    const before = db.branches.length;
+    db.branches = db.branches.filter((b) => b.id !== req.params.id);
+    if (db.branches.length === before) {
+      res.status(404).json({ error: 'Филиал не найден.' });
+      return;
+    }
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // Admin: Banners
+  app.post('/api/admin/banners', requireAdmin, (req: Request, res: Response) => {
+    const body = req.body as Partial<Banner>;
+    if (!body.title?.ru?.trim()) {
+      res.status(400).json({ error: 'Укажите заголовок баннера.' });
+      return;
+    }
+    const db = getDb();
+    const banner: Banner = {
+      id: `banner-${crypto.randomUUID().slice(0, 6)}`,
+      title: { ru: body.title.ru.trim(), kg: body.title.kg?.trim() || body.title.ru.trim() },
+      subtitle: {
+        ru: body.subtitle?.ru?.trim() || '',
+        kg: body.subtitle?.kg?.trim() || body.subtitle?.ru?.trim() || '',
+      },
+      ctaText: {
+        ru: body.ctaText?.ru?.trim() || 'Перейти в каталог',
+        kg: body.ctaText?.kg?.trim() || 'Каталогго өтүү',
+      },
+      ctaLink: body.ctaLink?.trim() || '/catalog',
+      imageUrl: body.imageUrl?.trim() || '/src/assets/images/hero_novante_editorial_1796293317515.jpg',
+      active: body.active !== undefined ? Boolean(body.active) : true,
+    };
+    db.banners.unshift(banner);
+    saveDb(db);
+    res.status(201).json({ banner });
+  });
+
+  app.patch('/api/admin/banners/:id', requireAdmin, (req: Request, res: Response) => {
+    const db = getDb();
+    const banner = db.banners.find((b) => b.id === req.params.id);
+    if (!banner) {
+      res.status(404).json({ error: 'Баннер не найден.' });
+      return;
+    }
+    const body = req.body as Partial<Banner>;
+    if (body.title) banner.title = body.title;
+    if (body.subtitle) banner.subtitle = body.subtitle;
+    if (body.ctaText) banner.ctaText = body.ctaText;
+    if (body.ctaLink) banner.ctaLink = body.ctaLink;
+    if (body.imageUrl) banner.imageUrl = body.imageUrl;
+    if (body.active !== undefined) banner.active = Boolean(body.active);
+    saveDb(db);
+    res.json({ banner });
+  });
+
+  app.delete('/api/admin/banners/:id', requireAdmin, (req: Request, res: Response) => {
+    const db = getDb();
+    db.banners = db.banners.filter((b) => b.id !== req.params.id);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // Admin: Manual Instagram Posts
+  app.post('/api/admin/instagram', requireAdmin, (req: Request, res: Response) => {
+    const { mediaUrl, caption, permalink, mediaType } = req.body as {
+      mediaUrl?: string;
+      caption?: string;
+      permalink?: string;
+      mediaType?: 'IMAGE' | 'REELS' | 'CAROUSEL';
+    };
+
+    if (!mediaUrl?.trim() || !permalink?.trim()) {
+      res.status(400).json({ error: 'Укажите изображение и ссылку на публикацию в Instagram.' });
+      return;
+    }
+
+    const db = getDb();
+    const post: InstagramPost = {
+      id: `ig-manual-${crypto.randomUUID().slice(0, 6)}`,
+      mediaUrl: mediaUrl.trim(),
+      caption: caption?.trim() || '',
+      permalink: permalink.trim(),
+      mediaType: mediaType || 'IMAGE',
+      publishedAt: new Date().toISOString(),
+      source: 'manual',
+    };
+    db.instagramPosts.unshift(post);
+    saveDb(db);
+    res.status(201).json({ post });
+  });
+
+  app.delete('/api/admin/instagram/:id', requireAdmin, (req: Request, res: Response) => {
+    const db = getDb();
+    db.instagramPosts = db.instagramPosts.filter((p) => p.id !== req.params.id);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // Admin: Promo Codes
+  app.post('/api/admin/promos', requireAdmin, (req: Request, res: Response) => {
+    const { code, discountPercent, minOrderKgs } = req.body as Partial<PromoCode>;
+    if (!code?.trim() || !discountPercent) {
+      res.status(400).json({ error: 'Укажите промокод и размер скидки (%).' });
+      return;
+    }
+    const db = getDb();
+    const promo: PromoCode = {
+      code: code.trim().toUpperCase(),
+      discountPercent: Math.min(90, Math.max(1, Math.round(discountPercent))),
+      minOrderKgs: Math.max(0, Math.round(minOrderKgs || 0)),
+      active: true,
+    };
+    db.promoCodes = [promo, ...db.promoCodes.filter((p) => p.code !== promo.code)];
+    saveDb(db);
+    res.status(201).json({ promo });
+  });
+
+  app.delete('/api/admin/promos/:code', requireAdmin, (req: Request, res: Response) => {
+    const db = getDb();
+    db.promoCodes = db.promoCodes.filter((p) => p.code !== req.params.code);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // Admin: Reviews moderation
+  app.patch('/api/admin/reviews/:id', requireAdmin, (req: Request, res: Response) => {
+    const db = getDb();
+    const review = db.reviews.find((r) => r.id === req.params.id);
+    if (!review) {
+      res.status(404).json({ error: 'Отзыв не найден.' });
+      return;
+    }
+    review.approved = Boolean((req.body as { approved?: boolean }).approved);
+    saveDb(db);
+    res.json({ review });
+  });
+
+  app.delete('/api/admin/reviews/:id', requireAdmin, (req: Request, res: Response) => {
+    const db = getDb();
+    db.reviews = db.reviews.filter((r) => r.id !== req.params.id);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // Admin: Site Settings (WhatsApp, Delivery thresholds)
+  app.put('/api/admin/settings', requireAdmin, (req: Request, res: Response) => {
+    const db = getDb();
+    const body = req.body as Partial<typeof db.settings>;
+    if (body.whatsappNumber !== undefined) {
+      db.settings.whatsappNumber = body.whatsappNumber.trim();
+    }
+    if (body.instagramUrl !== undefined && body.instagramUrl.trim()) {
+      db.settings.instagramUrl = body.instagramUrl.trim();
+    }
+    if (typeof body.freeDeliveryThresholdKgs === 'number') {
+      db.settings.freeDeliveryThresholdKgs = Math.max(0, Math.round(body.freeDeliveryThresholdKgs));
+    }
+    if (typeof body.deliveryFeeKgs === 'number') {
+      db.settings.deliveryFeeKgs = Math.max(0, Math.round(body.deliveryFeeKgs));
+    }
+    saveDb(db);
+    res.json({ settings: db.settings });
+  });
+
+  // Frontend serving (Vite dev middleware or static dist/)
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`NOVANTÉ Skincare server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Fatal server error:', err);
+  process.exit(1);
+});
