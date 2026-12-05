@@ -4,15 +4,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { createServer as createViteServer } from 'vite';
+import os from 'node:os';
 import {
+  flushWrites,
   getDb,
   getMediaFile,
   hashPassword,
+  hasPendingWrites,
+  loadDb,
   saveDb,
   saveMediaFile,
   verifyPasswordHash,
-} from './server/db';
+} from './server/db.js';
 import type {
   Banner,
   Brand,
@@ -31,13 +34,23 @@ import {
   calculateCartTotals,
   formatBranchPublicAddress,
   isAllowedBrandOrCategoryName,
-} from './src/utils/commerce';
+} from './src/utils/commerce.js';
 
 dotenv.config();
 
 const PORT = 3000;
-const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
-fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+// Vercel sets VERCEL; the Netlify function sets SERVERLESS_RUNTIME before loading this file.
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.SERVERLESS_RUNTIME);
+// Disk copies of uploads are only a cache (the database holds every image);
+// on serverless hosts the only writable place is the temp directory.
+const UPLOADS_DIR = IS_SERVERLESS
+  ? path.join(os.tmpdir(), 'uploads')
+  : path.resolve(process.cwd(), 'uploads');
+try {
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+} catch (err) {
+  console.warn('Uploads cache directory unavailable:', err);
+}
 
 // Session signing key: uses process.env.SESSION_SECRET when present, or a secure ephemeral random key.
 const SESSION_SECRET =
@@ -186,20 +199,74 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-async function startServer() {
+/**
+ * Loads the store before each API request and holds the response until
+ * the request's database writes are stored (a serverless function may be
+ * frozen as soon as its response is sent).
+ */
+function databaseMiddleware(req: Request, res: Response, next: NextFunction): void {
+  const originalJson = res.json.bind(res);
+  const originalSend = res.send.bind(res);
+  let flushing = false;
+
+  const deferUntilStored =
+    <T extends (body?: unknown) => Response>(original: T) =>
+    (body?: unknown): Response => {
+      if (flushing || !hasPendingWrites()) {
+        return original(body);
+      }
+      flushing = true;
+      flushWrites().then(
+        () => {
+          original(body);
+        },
+        (err) => {
+          console.error('Database write failed:', err);
+          res.status(500);
+          originalJson({ error: 'Не удалось сохранить данные. Попробуйте ещё раз.' });
+        }
+      );
+      return res;
+    };
+
+  res.json = deferUntilStored(originalJson) as Response['json'];
+  res.send = deferUntilStored(originalSend) as Response['send'];
+
+  if (req.path.startsWith('/media/')) {
+    next();
+    return;
+  }
+
+  loadDb().then(
+    () => next(),
+    (err) => {
+      console.error('Database unavailable:', err);
+      res.status(503);
+      originalJson({ error: 'База данных временно недоступна.' });
+    }
+  );
+}
+
+export function createApp() {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
   app.use('/uploads', express.static(UPLOADS_DIR));
+  app.use('/api', databaseMiddleware);
 
   // Persistent database-backed media endpoint (with disk fallback)
-  app.get('/api/media/:filename', (req: Request, res: Response) => {
+  app.get('/api/media/:filename', async (req: Request, res: Response) => {
     const safeName = path.basename(req.params.filename || '');
     if (!safeName || safeName !== req.params.filename) {
       res.status(400).send('Invalid filename');
       return;
     }
 
-    const stored = getMediaFile(safeName);
+    let stored: Awaited<ReturnType<typeof getMediaFile>> = null;
+    try {
+      stored = await getMediaFile(safeName);
+    } catch (err) {
+      console.error('Media lookup failed:', err);
+    }
     if (stored) {
       res.setHeader('Content-Type', stored.mimeType);
       res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
@@ -737,7 +804,11 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
     }
 
     saveMediaFile(finalName, normalizedMime === 'image/jpg' ? 'image/jpeg' : normalizedMime, buffer);
-    fs.writeFileSync(resolvedTarget, buffer);
+    try {
+      fs.writeFileSync(resolvedTarget, buffer);
+    } catch (err) {
+      console.warn('Could not cache upload on disk:', err);
+    }
     res.json({ url: `/api/media/${finalName}` });
   });
 
@@ -1233,8 +1304,17 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
     res.json({ settings: db.settings });
   });
 
+  return app;
+}
+
+async function startServer() {
+  const app = createApp();
+
   // Frontend serving (Vite dev middleware or static dist/)
   if (process.env.NODE_ENV !== 'production') {
+    // Non-literal specifier: keeps serverless bundlers from pulling Vite into the function.
+    const viteModule = 'vite';
+    const { createServer: createViteServer } = (await import(viteModule)) as typeof import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -1253,7 +1333,11 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
   });
 }
 
-startServer().catch((err) => {
-  console.error('Fatal server error:', err);
-  process.exit(1);
-});
+// On Vercel (api/index.ts) and Netlify (netlify/functions/api.ts) the app is
+// served by a function; locally this file is the entry point.
+if (!IS_SERVERLESS) {
+  startServer().catch((err) => {
+    console.error('Fatal server error:', err);
+    process.exit(1);
+  });
+}

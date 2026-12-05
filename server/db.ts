@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import type { Client, InStatement } from '@libsql/client';
 import type {
   Banner,
   Brand,
@@ -42,6 +42,12 @@ export interface StoredMediaFile {
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const LEGACY_JSON_FILE = path.join(DATA_DIR, 'store.json');
 const SQLITE_DB_FILE = path.join(DATA_DIR, 'novante.db');
+
+// Remote libSQL / Turso database when TURSO_DATABASE_URL is set (required on Vercel,
+// whose filesystem is ephemeral); otherwise the local SQLite file in data/.
+// Read lazily: this module is imported before server.ts runs dotenv.config().
+const remoteDbUrl = (): string => process.env.TURSO_DATABASE_URL?.trim() || '';
+const isRemoteDb = (): boolean => remoteDbUrl().length > 0;
 
 const IMG_HERO = '/src/assets/images/hero_novante_editorial_1796293317515.jpg';
 const IMG_VERANUM = '/src/assets/images/product_veranum_serum_1796293318243.jpg';
@@ -625,249 +631,292 @@ function createInitialDatabase(): StoreDatabase {
   };
 }
 
-let sqliteInstance: DatabaseSync | null = null;
+let schemaReady: Promise<void> | null = null;
 let cachedDb: StoreDatabase | null = null;
 
-function getSqlite(): DatabaseSync {
-  if (sqliteInstance) return sqliteInstance;
+// Writes are queued so the HTTP layer can await them before responding
+// (a serverless function may be frozen as soon as the response is sent).
+let pendingWrite: Promise<void> = Promise.resolve();
+let pendingCount = 0;
 
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const sqlite = new DatabaseSync(SQLITE_DB_FILE);
-  sqlite.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = NORMAL;
+const SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS app_config (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS brands (
+    sort_idx INTEGER NOT NULL,
+    id TEXT PRIMARY KEY,
+    slug TEXT UNIQUE NOT NULL,
+    data_json TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS categories (
+    sort_order INTEGER NOT NULL,
+    id TEXT PRIMARY KEY,
+    slug TEXT UNIQUE NOT NULL,
+    data_json TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS products (
+    sort_idx INTEGER NOT NULL,
+    id TEXT PRIMARY KEY,
+    slug TEXT UNIQUE NOT NULL,
+    is_published INTEGER NOT NULL DEFAULT 1,
+    price_kgs INTEGER NOT NULL,
+    data_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS branches (
+    sort_idx INTEGER NOT NULL,
+    id TEXT PRIMARY KEY,
+    data_json TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS banners (
+    sort_idx INTEGER NOT NULL,
+    id TEXT PRIMARY KEY,
+    data_json TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS instagram_posts (
+    sort_idx INTEGER NOT NULL,
+    id TEXT PRIMARY KEY,
+    data_json TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS reviews (
+    sort_idx INTEGER NOT NULL,
+    id TEXT PRIMARY KEY,
+    data_json TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS promo_codes (
+    sort_idx INTEGER NOT NULL,
+    code TEXT PRIMARY KEY,
+    data_json TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS orders (
+    sort_idx INTEGER NOT NULL,
+    id TEXT PRIMARY KEY,
+    order_number TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS media_files (
+    filename TEXT PRIMARY KEY,
+    mime_type TEXT NOT NULL,
+    data BLOB NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+];
 
-    CREATE TABLE IF NOT EXISTS app_config (
-      key TEXT PRIMARY KEY,
-      value_json TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS brands (
-      sort_idx INTEGER NOT NULL,
-      id TEXT PRIMARY KEY,
-      slug TEXT UNIQUE NOT NULL,
-      data_json TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS categories (
-      sort_order INTEGER NOT NULL,
-      id TEXT PRIMARY KEY,
-      slug TEXT UNIQUE NOT NULL,
-      data_json TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS products (
-      sort_idx INTEGER NOT NULL,
-      id TEXT PRIMARY KEY,
-      slug TEXT UNIQUE NOT NULL,
-      is_published INTEGER NOT NULL DEFAULT 1,
-      price_kgs INTEGER NOT NULL,
-      data_json TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS branches (
-      sort_idx INTEGER NOT NULL,
-      id TEXT PRIMARY KEY,
-      data_json TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS banners (
-      sort_idx INTEGER NOT NULL,
-      id TEXT PRIMARY KEY,
-      data_json TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS instagram_posts (
-      sort_idx INTEGER NOT NULL,
-      id TEXT PRIMARY KEY,
-      data_json TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS reviews (
-      sort_idx INTEGER NOT NULL,
-      id TEXT PRIMARY KEY,
-      data_json TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS promo_codes (
-      sort_idx INTEGER NOT NULL,
-      code TEXT PRIMARY KEY,
-      data_json TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS orders (
-      sort_idx INTEGER NOT NULL,
-      id TEXT PRIMARY KEY,
-      order_number TEXT NOT NULL,
-      data_json TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS media_files (
-      filename TEXT PRIMARY KEY,
-      mime_type TEXT NOT NULL,
-      data BLOB NOT NULL,
-      size_bytes INTEGER NOT NULL,
-      created_at TEXT NOT NULL
-    );
-  `);
-
-  sqliteInstance = sqlite;
-  return sqliteInstance;
+/**
+ * A local file needs the native libSQL driver; a remote database uses the
+ * pure-JS web client, so serverless bundles carry no platform-specific binary.
+ */
+export async function createDbClient(url: string, authToken?: string): Promise<Client> {
+  const config = { url, authToken: authToken || undefined };
+  if (url.startsWith('file:')) {
+    const { createClient } = await import('@libsql/client');
+    return createClient(config);
+  }
+  const { createClient } = await import('@libsql/client/web');
+  return createClient(config);
 }
 
-function writeDatabaseToSqlite(sqlite: DatabaseSync, db: StoreDatabase): void {
-  sqlite.exec('BEGIN IMMEDIATE');
-  try {
-    sqlite.exec(`
-      DELETE FROM brands;
-      DELETE FROM categories;
-      DELETE FROM products;
-      DELETE FROM branches;
-      DELETE FROM banners;
-      DELETE FROM instagram_posts;
-      DELETE FROM reviews;
-      DELETE FROM promo_codes;
-      DELETE FROM orders;
-    `);
+let clientPromise: Promise<Client> | null = null;
 
-    const insertBrand = sqlite.prepare(
-      'INSERT INTO brands (sort_idx, id, slug, data_json) VALUES (?, ?, ?, ?)'
-    );
-    db.brands.forEach((b, idx) => insertBrand.run(idx, b.id, b.slug, JSON.stringify(b)));
+function getClient(): Promise<Client> {
+  if (!clientPromise) {
+    if (isRemoteDb()) {
+      clientPromise = createDbClient(remoteDbUrl(), process.env.TURSO_AUTH_TOKEN?.trim());
+    } else {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      // Relative, forward-slash path: libSQL parses this as a URL, which a Windows path breaks.
+      const relative = path.relative(process.cwd(), SQLITE_DB_FILE).split(path.sep).join('/');
+      clientPromise = createDbClient(`file:${relative}`);
+    }
+    clientPromise.catch(() => {
+      clientPromise = null;
+    });
+  }
+  return clientPromise;
+}
 
-    const insertCategory = sqlite.prepare(
-      'INSERT INTO categories (sort_order, id, slug, data_json) VALUES (?, ?, ?, ?)'
-    );
-    db.categories.forEach((c) => insertCategory.run(c.sortOrder, c.id, c.slug, JSON.stringify(c)));
+export async function ensureSchema(client: Client): Promise<void> {
+  if (client.protocol === 'file') {
+    await client.execute('PRAGMA journal_mode = WAL');
+  }
+  await client.batch(SCHEMA_STATEMENTS, 'write');
+}
 
-    const insertProduct = sqlite.prepare(
-      'INSERT INTO products (sort_idx, id, slug, is_published, price_kgs, data_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    );
-    db.products.forEach((p, idx) => {
-      const normalized: Product = {
-        ...p,
-        isPublished: p.isPublished !== false,
-      };
-      insertProduct.run(
+async function getReadyClient(): Promise<Client> {
+  const client = await getClient();
+  if (!schemaReady) {
+    schemaReady = ensureSchema(client).catch((err) => {
+      schemaReady = null;
+      throw err;
+    });
+  }
+  await schemaReady;
+  return client;
+}
+
+function buildWriteStatements(db: StoreDatabase): InStatement[] {
+  const stmts: InStatement[] = [
+    'DELETE FROM brands',
+    'DELETE FROM categories',
+    'DELETE FROM products',
+    'DELETE FROM branches',
+    'DELETE FROM banners',
+    'DELETE FROM instagram_posts',
+    'DELETE FROM reviews',
+    'DELETE FROM promo_codes',
+    'DELETE FROM orders',
+  ];
+
+  db.brands.forEach((b, idx) =>
+    stmts.push({
+      sql: 'INSERT INTO brands (sort_idx, id, slug, data_json) VALUES (?, ?, ?, ?)',
+      args: [idx, b.id, b.slug, JSON.stringify(b)],
+    })
+  );
+
+  db.categories.forEach((c) =>
+    stmts.push({
+      sql: 'INSERT INTO categories (sort_order, id, slug, data_json) VALUES (?, ?, ?, ?)',
+      args: [c.sortOrder, c.id, c.slug, JSON.stringify(c)],
+    })
+  );
+
+  db.products.forEach((p, idx) => {
+    const normalized: Product = {
+      ...p,
+      isPublished: p.isPublished !== false,
+    };
+    stmts.push({
+      sql: 'INSERT INTO products (sort_idx, id, slug, is_published, price_kgs, data_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      args: [
         idx,
         normalized.id,
         normalized.slug,
         normalized.isPublished ? 1 : 0,
         normalized.priceKgs,
         JSON.stringify(normalized),
-        normalized.createdAt
-      );
+        normalized.createdAt,
+      ],
     });
+  });
 
-    const insertBranch = sqlite.prepare(
-      'INSERT INTO branches (sort_idx, id, data_json) VALUES (?, ?, ?)'
-    );
-    db.branches.forEach((b, idx) => insertBranch.run(idx, b.id, JSON.stringify(b)));
-
-    const insertBanner = sqlite.prepare(
-      'INSERT INTO banners (sort_idx, id, data_json) VALUES (?, ?, ?)'
-    );
-    db.banners.forEach((b, idx) => insertBanner.run(idx, b.id, JSON.stringify(b)));
-
-    const insertIg = sqlite.prepare(
-      'INSERT INTO instagram_posts (sort_idx, id, data_json) VALUES (?, ?, ?)'
-    );
-    db.instagramPosts.forEach((p, idx) => insertIg.run(idx, p.id, JSON.stringify(p)));
-
-    const insertReview = sqlite.prepare(
-      'INSERT INTO reviews (sort_idx, id, data_json) VALUES (?, ?, ?)'
-    );
-    db.reviews.forEach((r, idx) => insertReview.run(idx, r.id, JSON.stringify(r)));
-
-    const insertPromo = sqlite.prepare(
-      'INSERT INTO promo_codes (sort_idx, code, data_json) VALUES (?, ?, ?)'
-    );
-    db.promoCodes.forEach((p, idx) => insertPromo.run(idx, p.code, JSON.stringify(p)));
-
-    const insertOrder = sqlite.prepare(
-      'INSERT INTO orders (sort_idx, id, order_number, data_json, created_at) VALUES (?, ?, ?, ?, ?)'
-    );
-    db.orders.forEach((o, idx) =>
-      insertOrder.run(idx, o.id, o.orderNumber, JSON.stringify(o), o.createdAt)
-    );
-
-    const upsertConfig = sqlite.prepare(
-      'INSERT INTO app_config (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json'
-    );
-    upsertConfig.run('settings', JSON.stringify(db.settings));
-    upsertConfig.run('adminAuth', JSON.stringify(db.adminAuth));
-    upsertConfig.run('initialized', JSON.stringify(true));
-
-    sqlite.exec('COMMIT');
-  } catch (err) {
-    sqlite.exec('ROLLBACK');
-    throw err;
-  }
-}
-
-function readDatabaseFromSqlite(sqlite: DatabaseSync): StoreDatabase | null {
-  const initRow = sqlite
-    .prepare("SELECT value_json FROM app_config WHERE key = 'initialized'")
-    .get() as { value_json?: string } | undefined;
-
-  if (!initRow?.value_json) {
-    return null;
-  }
-
-  const parseList = <T>(sql: string): T[] => {
-    const rows = sqlite.prepare(sql).all() as Array<{ data_json: string }>;
-    return rows.map((r) => JSON.parse(r.data_json) as T);
-  };
-
-  const settingsRow = sqlite
-    .prepare("SELECT value_json FROM app_config WHERE key = 'settings'")
-    .get() as { value_json?: string } | undefined;
-  const authRow = sqlite
-    .prepare("SELECT value_json FROM app_config WHERE key = 'adminAuth'")
-    .get() as { value_json?: string } | undefined;
-
-  const fallback = createInitialDatabase();
-  const products = parseList<Product>('SELECT data_json FROM products ORDER BY sort_idx ASC').map(
-    (p) => ({
-      ...p,
-      isPublished: p.isPublished !== false,
+  db.branches.forEach((b, idx) =>
+    stmts.push({
+      sql: 'INSERT INTO branches (sort_idx, id, data_json) VALUES (?, ?, ?)',
+      args: [idx, b.id, JSON.stringify(b)],
     })
   );
 
+  db.banners.forEach((b, idx) =>
+    stmts.push({
+      sql: 'INSERT INTO banners (sort_idx, id, data_json) VALUES (?, ?, ?)',
+      args: [idx, b.id, JSON.stringify(b)],
+    })
+  );
+
+  db.instagramPosts.forEach((p, idx) =>
+    stmts.push({
+      sql: 'INSERT INTO instagram_posts (sort_idx, id, data_json) VALUES (?, ?, ?)',
+      args: [idx, p.id, JSON.stringify(p)],
+    })
+  );
+
+  db.reviews.forEach((r, idx) =>
+    stmts.push({
+      sql: 'INSERT INTO reviews (sort_idx, id, data_json) VALUES (?, ?, ?)',
+      args: [idx, r.id, JSON.stringify(r)],
+    })
+  );
+
+  db.promoCodes.forEach((p, idx) =>
+    stmts.push({
+      sql: 'INSERT INTO promo_codes (sort_idx, code, data_json) VALUES (?, ?, ?)',
+      args: [idx, p.code, JSON.stringify(p)],
+    })
+  );
+
+  db.orders.forEach((o, idx) =>
+    stmts.push({
+      sql: 'INSERT INTO orders (sort_idx, id, order_number, data_json, created_at) VALUES (?, ?, ?, ?, ?)',
+      args: [idx, o.id, o.orderNumber, JSON.stringify(o), o.createdAt],
+    })
+  );
+
+  const upsertConfig =
+    'INSERT INTO app_config (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json';
+  stmts.push({ sql: upsertConfig, args: ['settings', JSON.stringify(db.settings)] });
+  stmts.push({ sql: upsertConfig, args: ['adminAuth', JSON.stringify(db.adminAuth)] });
+  stmts.push({ sql: upsertConfig, args: ['initialized', JSON.stringify(true)] });
+
+  return stmts;
+}
+
+/** Replaces the whole store in one transaction. */
+export async function writeDatabase(client: Client, db: StoreDatabase): Promise<void> {
+  await client.batch(buildWriteStatements(db), 'write');
+}
+
+/** Reads the whole store, or null when the database was never initialized. */
+export async function readDatabase(client: Client): Promise<StoreDatabase | null> {
+  const results = await client.batch(
+    [
+      "SELECT value_json FROM app_config WHERE key = 'initialized'",
+      "SELECT value_json FROM app_config WHERE key = 'settings'",
+      "SELECT value_json FROM app_config WHERE key = 'adminAuth'",
+      'SELECT data_json FROM brands ORDER BY sort_idx ASC',
+      'SELECT data_json FROM categories ORDER BY sort_order ASC',
+      'SELECT data_json FROM products ORDER BY sort_idx ASC',
+      'SELECT data_json FROM branches ORDER BY sort_idx ASC',
+      'SELECT data_json FROM banners ORDER BY sort_idx ASC',
+      'SELECT data_json FROM instagram_posts ORDER BY sort_idx ASC',
+      'SELECT data_json FROM reviews ORDER BY sort_idx ASC',
+      'SELECT data_json FROM promo_codes ORDER BY sort_idx ASC',
+      'SELECT data_json FROM orders ORDER BY sort_idx ASC',
+    ],
+    'read'
+  );
+
+  const [initRes, settingsRes, authRes, ...listRes] = results;
+  if (!initRes.rows[0]?.value_json) {
+    return null;
+  }
+
+  const parseList = <T>(idx: number): T[] =>
+    listRes[idx].rows.map((r) => JSON.parse(String(r.data_json)) as T);
+
+  const settingsJson = settingsRes.rows[0]?.value_json;
+  const authJson = authRes.rows[0]?.value_json;
+  const fallback = createInitialDatabase();
+
   return {
-    brands: parseList<Brand>('SELECT data_json FROM brands ORDER BY sort_idx ASC'),
-    categories: parseList<Category>('SELECT data_json FROM categories ORDER BY sort_order ASC'),
-    products,
-    branches: parseList<StoreBranch>('SELECT data_json FROM branches ORDER BY sort_idx ASC'),
-    banners: parseList<Banner>('SELECT data_json FROM banners ORDER BY sort_idx ASC'),
-    instagramPosts: parseList<InstagramPost>(
-      'SELECT data_json FROM instagram_posts ORDER BY sort_idx ASC'
-    ),
-    reviews: parseList<Review>('SELECT data_json FROM reviews ORDER BY sort_idx ASC'),
-    promoCodes: parseList<PromoCode>('SELECT data_json FROM promo_codes ORDER BY sort_idx ASC'),
-    orders: parseList<Order>('SELECT data_json FROM orders ORDER BY sort_idx ASC'),
-    settings: settingsRow?.value_json
-      ? (JSON.parse(settingsRow.value_json) as SiteSettings)
-      : fallback.settings,
-    adminAuth: authRow?.value_json
-      ? (JSON.parse(authRow.value_json) as { passwordHash: string | null })
+    brands: parseList<Brand>(0),
+    categories: parseList<Category>(1),
+    products: parseList<Product>(2).map((p) => ({
+      ...p,
+      isPublished: p.isPublished !== false,
+    })),
+    branches: parseList<StoreBranch>(3),
+    banners: parseList<Banner>(4),
+    instagramPosts: parseList<InstagramPost>(5),
+    reviews: parseList<Review>(6),
+    promoCodes: parseList<PromoCode>(7),
+    orders: parseList<Order>(8),
+    settings: settingsJson ? (JSON.parse(String(settingsJson)) as SiteSettings) : fallback.settings,
+    adminAuth: authJson
+      ? (JSON.parse(String(authJson)) as { passwordHash: string | null })
       : fallback.adminAuth,
   };
 }
 
-export function getDb(): StoreDatabase {
-  if (cachedDb) return cachedDb;
+async function loadOrInitialize(client: Client): Promise<StoreDatabase> {
+  const existing = await readDatabase(client);
+  if (existing) return existing;
 
-  const sqlite = getSqlite();
-  const existing = readDatabaseFromSqlite(sqlite);
-  if (existing) {
-    cachedDb = existing;
-    return cachedDb;
-  }
-
-  // Migrate legacy store.json if present on first SQLite boot
+  // Migrate legacy store.json if present on first boot
   if (fs.existsSync(LEGACY_JSON_FILE)) {
     try {
       const raw = fs.readFileSync(LEGACY_JSON_FILE, 'utf-8');
@@ -876,39 +925,93 @@ export function getDb(): StoreDatabase {
         ...p,
         isPublished: p.isPublished !== false,
       }));
-      writeDatabaseToSqlite(sqlite, parsed);
-      cachedDb = parsed;
-      return cachedDb;
+      await writeDatabase(client, parsed);
+      return parsed;
     } catch (err) {
       console.error('Failed to migrate store.json to SQLite:', err);
     }
   }
 
-  cachedDb = createInitialDatabase();
-  writeDatabaseToSqlite(sqlite, cachedDb);
+  const initial = createInitialDatabase();
+  await writeDatabase(client, initial);
+  return initial;
+}
+
+/**
+ * Loads the store into memory. Call before handling a request.
+ * With a remote database it re-reads on every call, since several serverless
+ * instances may write to it; the local file is read once and then cached.
+ */
+export async function loadDb(): Promise<StoreDatabase> {
+  await pendingWrite.catch(() => undefined);
+  if (cachedDb && !isRemoteDb()) return cachedDb;
+  const client = await getReadyClient();
+  cachedDb = await loadOrInitialize(client);
   return cachedDb;
 }
 
+/** Returns the store loaded by loadDb(). */
+export function getDb(): StoreDatabase {
+  if (!cachedDb) {
+    throw new Error('Database not loaded: call loadDb() before getDb().');
+  }
+  return cachedDb;
+}
+
+function enqueueWrite(task: (client: Client) => Promise<unknown>): void {
+  pendingCount += 1;
+  const run = pendingWrite
+    .catch(() => undefined)
+    .then(() => getReadyClient())
+    .then((client) => task(client))
+    .then(
+      () => undefined,
+      (err) => {
+        // The in-memory copy now holds changes that were not stored: drop it.
+        cachedDb = null;
+        throw err;
+      }
+    );
+  pendingWrite = run.finally(() => {
+    pendingCount -= 1;
+  });
+}
+
+export function hasPendingWrites(): boolean {
+  return pendingCount > 0;
+}
+
+/** Resolves once every queued write has been stored; rejects if one failed. */
+export async function flushWrites(): Promise<void> {
+  const current = pendingWrite;
+  try {
+    await current;
+  } finally {
+    if (pendingWrite === current) pendingWrite = Promise.resolve();
+  }
+}
+
 export function saveDb(db: StoreDatabase): void {
-  const sqlite = getSqlite();
   cachedDb = db;
-  writeDatabaseToSqlite(sqlite, db);
+  // Statements are built now, so later in-memory mutations do not leak into this write.
+  const stmts = buildWriteStatements(db);
+  enqueueWrite((client) => client.batch(stmts, 'write'));
 }
 
 export function saveMediaFile(filename: string, mimeType: string, data: Buffer): StoredMediaFile {
-  const sqlite = getSqlite();
   const createdAt = new Date().toISOString();
-  sqlite
-    .prepare(
-      `INSERT INTO media_files (filename, mime_type, data, size_bytes, created_at)
+  enqueueWrite((client) =>
+    client.execute({
+      sql: `INSERT INTO media_files (filename, mime_type, data, size_bytes, created_at)
        VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(filename) DO UPDATE SET
          mime_type = excluded.mime_type,
          data = excluded.data,
          size_bytes = excluded.size_bytes,
-         created_at = excluded.created_at`
-    )
-    .run(filename, mimeType, data, data.length, createdAt);
+         created_at = excluded.created_at`,
+      args: [filename, mimeType, data, data.length, createdAt],
+    })
+  );
 
   return {
     filename,
@@ -919,29 +1022,23 @@ export function saveMediaFile(filename: string, mimeType: string, data: Buffer):
   };
 }
 
-export function getMediaFile(filename: string): StoredMediaFile | null {
-  const sqlite = getSqlite();
-  const row = sqlite
-    .prepare(
-      'SELECT filename, mime_type, data, size_bytes, created_at FROM media_files WHERE filename = ?'
-    )
-    .get(filename) as
-    | {
-        filename: string;
-        mime_type: string;
-        data: Uint8Array;
-        size_bytes: number;
-        created_at: string;
-      }
-    | undefined;
-
+export async function getMediaFile(filename: string): Promise<StoredMediaFile | null> {
+  await pendingWrite.catch(() => undefined);
+  const client = await getReadyClient();
+  const result = await client.execute({
+    sql: 'SELECT filename, mime_type, data, size_bytes, created_at FROM media_files WHERE filename = ?',
+    args: [filename],
+  });
+  const row = result.rows[0];
   if (!row) return null;
+
+  const raw = row.data as ArrayBuffer | Uint8Array;
   return {
-    filename: row.filename,
-    mimeType: row.mime_type,
-    data: Buffer.from(row.data),
-    sizeBytes: row.size_bytes,
-    createdAt: row.created_at,
+    filename: String(row.filename),
+    mimeType: String(row.mime_type),
+    data: Buffer.from(raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw),
+    sizeBytes: Number(row.size_bytes),
+    createdAt: String(row.created_at),
   };
 }
 

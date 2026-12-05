@@ -1,0 +1,3 @@
+# Local database and upload cache: production data lives in Turso.
+data/
+uploads/
