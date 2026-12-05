@@ -564,15 +564,21 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
       .map((m) => `${m.role === 'user' ? 'Клиент' : 'Консультант'}: ${m.text}`)
       .join('\n\n');
 
-    const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    // Fast model first: serverless functions are cut off after ~30 s, and
+    // gemini-4-hydrogen took over 45 s per reply in testing.
+    const candidateModels = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
+    const MODEL_TIMEOUT_MS = 12_000;
     let lastError: unknown = null;
 
     for (const modelName of candidateModels) {
+      const abort = new AbortController();
+      const timer = setTimeout(() => abort.abort(), MODEL_TIMEOUT_MS);
       try {
         const response = await ai.models.generateContent({
           model: modelName,
           contents: formattedTranscript,
           config: {
+            abortSignal: abort.signal,
             systemInstruction,
             responseMimeType: 'application/json',
             responseSchema: {
@@ -616,6 +622,8 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
       } catch (err) {
         lastError = err;
         console.warn(`Gemini API error with model ${modelName}:`, err);
+      } finally {
+        clearTimeout(timer);
       }
     }
 
