@@ -17,7 +17,7 @@ import {
   formatBranchPublicAddress,
   OFFICIAL_WHATSAPP_NUMBER,
 } from '../utils/commerce';
-import { t } from '../utils/i18n';
+import { t, loc, tr } from '../utils/i18n';
 
 interface LatLngLiteral {
   lat: number;
@@ -49,7 +49,7 @@ function BranchMarker({
       <AdvancedMarker
         ref={markerRef}
         position={place.location}
-        title={branch.name[lang]}
+        title={loc(branch.name, lang)}
         onClick={onSelect}
       >
         <Pin background="#153E38" borderColor="#0E2B26" glyphColor="#D9C7A0" scale={1.15} />
@@ -57,11 +57,11 @@ function BranchMarker({
       {isSelected && marker && (
         <InfoWindow anchor={marker} onCloseClick={onSelect} maxWidth={260}>
           <div className="p-1 text-[#0E2B26]">
-            <p className="text-sm font-semibold">{branch.name[lang]}</p>
+            <p className="text-sm font-semibold">{loc(branch.name, lang)}</p>
             <p className="mt-1 text-xs text-[#0E2B26]/80">
               {formatBranchPublicAddress(branch, lang)}
             </p>
-            <p className="mt-1 text-xs font-medium text-[#153E38]">{branch.hours[lang]}</p>
+            <p className="mt-1 text-xs font-medium text-[#153E38]">{loc(branch.hours, lang)}</p>
           </div>
         </InfoWindow>
       )}
@@ -199,15 +199,18 @@ export function StoresView() {
       <div className="flex flex-col justify-between gap-6 border-b border-[#153E38]/12 pb-8 sm:flex-row sm:items-end">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.22em] text-[#153E38]">
-            NOVANTÉ Skincare · Бишкек
+            NOVANTÉ Skincare · {tr(lang, { ru: "Бишкек", kg: "Бишкек", en: "Bishkek", ko: "비슈케크" })}
           </p>
           <h1 className="mt-2 font-editorial text-4xl font-medium text-[#0E2B26] sm:text-5xl">
             {labels.navStores}
           </h1>
           <p className="mt-3 max-w-2xl text-sm leading-relaxed text-[#0E2B26]/75 sm:text-base">
-            {lang === 'kg'
-              ? 'Күн сайын саат 10:00дөн 21:00гө чейин Бишкектеги бутиктерибизде сизди күтөбүз.'
-              : 'Приглашаем на персональную консультацию и подбор ухода в наши бутики в Бишкеке.'}
+            {tr(lang, {
+              ru: 'Приглашаем на персональную консультацию и подбор ухода в наши бутики в Бишкеке.',
+              kg: 'Күн сайын саат 10:00дөн 21:00гө чейин Бишкектеги бутиктерибизде сизди күтөбүз.',
+              en: 'Visit our Bishkek boutiques for a personal consultation and a skincare routine chosen for you.',
+              ko: '비슈케크 매장에서 1:1 상담과 맞춤 스킨케어 추천을 받아 보세요.',
+            })}
           </p>
         </div>
 
@@ -215,9 +218,12 @@ export function StoresView() {
           href={
             buildWhatsAppUrl(
               activeWhatsapp,
-              lang === 'kg'
-                ? 'Саламатсызбы, NOVANTÉ! Дүкөндөр боюнча суроом бар эле.'
-                : 'Здравствуйте, NOVANTÉ! У меня вопрос по работе бутиков.'
+              tr(lang, {
+                ru: 'Здравствуйте, NOVANTÉ! У меня вопрос по работе бутиков.',
+                kg: 'Саламатсызбы, NOVANTÉ! Дүкөндөр боюнча суроом бар эле.',
+                en: 'Hello, NOVANTÉ! I have a question about your boutiques.',
+                ko: '안녕하세요, NOVANTÉ! 매장 관련 문의가 있습니다.',
+              })
             ) || 'https://wa.me/996777660601'
           }
           target="_blank"
@@ -241,7 +247,7 @@ export function StoresView() {
                 {branch.imageUrl ? (
                   <img
                     src={branch.imageUrl}
-                    alt={branch.name[lang]}
+                    alt={loc(branch.name, lang)}
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-cover"
                   />
@@ -249,9 +255,12 @@ export function StoresView() {
                   <div className="flex h-full w-full flex-col items-center justify-center px-6 text-center text-[#0E2B26]/55">
                     <MapPin className="h-7 w-7 text-[#153E38]/60" />
                     <p className="mt-2 text-xs font-medium">
-                      {lang === 'kg'
-                        ? 'Филиалдын сүрөтү жүктөлө элек'
-                        : 'Фотография филиала пока не загружена'}
+                      {tr(lang, {
+                        ru: 'Фотография филиала пока не загружена',
+                        kg: 'Филиалдын сүрөтү жүктөлө элек',
+                        en: 'No photo of this boutique yet',
+                        ko: '매장 사진이 아직 없습니다',
+                      })}
                     </p>
                   </div>
                 )}
@@ -259,7 +268,7 @@ export function StoresView() {
 
               <div className="p-6 sm:p-8">
                 <h2 className="font-editorial text-2xl font-semibold text-[#0E2B26] sm:text-3xl">
-                  {branch.name[lang]}
+                  {loc(branch.name, lang)}
                 </h2>
 
                 <div className="mt-5 space-y-3 text-sm text-[#0E2B26]/85">
@@ -270,7 +279,7 @@ export function StoresView() {
                   <div className="flex items-start gap-3">
                     <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#153E38]" />
                     <span>
-                      {labels.storeHoursLabel}: {branch.hours[lang]}
+                      {labels.storeHoursLabel}: {loc(branch.hours, lang)}
                     </span>
                   </div>
                 </div>
@@ -293,16 +302,19 @@ export function StoresView() {
                 onClick={() => setSelectedBranchId(branch.id)}
                 className="border border-[#153E38]/30 px-4 py-3 text-xs font-semibold uppercase tracking-wider text-[#153E38] hover:bg-[#B7CBB8]/25"
               >
-                {lang === 'kg' ? 'Картадан көрүү' : 'Показать на карте'}
+                {tr(lang, { ru: 'Показать на карте', kg: 'Картадан көрүү', en: 'Show on map', ko: '지도에서 보기' })}
               </button>
 
               <a
                 href={
                   buildWhatsAppUrl(
                     activeWhatsapp,
-                    lang === 'kg'
-                      ? `Саламатсызбы! ${branch.name.kg} филиалы боюнча суроом бар эле.`
-                      : `Здравствуйте! Хочу уточнить наличие средств в ${branch.name.ru}.`
+                    tr(lang, {
+                      ru: `Здравствуйте! Хочу уточнить наличие средств в ${branch.name.ru}.`,
+                      kg: `Саламатсызбы! ${branch.name.kg} филиалы боюнча суроом бар эле.`,
+                      en: `Hello! I'd like to check product availability at ${loc(branch.name, 'en')}.`,
+                      ko: `안녕하세요! ${loc(branch.name, 'ko')} 매장의 재고를 확인하고 싶습니다.`,
+                    })
                   ) || 'https://wa.me/996777660601'
                 }
                 target="_blank"
@@ -321,7 +333,12 @@ export function StoresView() {
       <section className="mt-12 border border-[#153E38]/15 bg-white">
         <div className="border-b border-[#153E38]/10 px-6 py-4">
           <h2 className="font-editorial text-2xl font-medium text-[#0E2B26]">
-            {lang === 'kg' ? 'Бишкек картасы' : 'Интерактивная карта бутиков'}
+            {tr(lang, {
+              ru: 'Интерактивная карта бутиков',
+              kg: 'Бишкек картасы',
+              en: 'Boutique map',
+              ko: '매장 지도',
+            })}
           </h2>
         </div>
 
@@ -329,7 +346,7 @@ export function StoresView() {
           <div className="h-[440px] w-full">
             <APIProvider
               apiKey={mapsApiKey}
-              language={lang === 'kg' ? 'ky' : 'ru'}
+              language={tr(lang, { ru: 'ru', kg: 'ky', en: 'en', ko: 'ko' })}
               region="KG"
             >
               <GoogleMap
@@ -352,9 +369,12 @@ export function StoresView() {
         ) : (
           <div className="p-8 text-center">
             <p className="text-sm text-[#0E2B26]/75">
-              {lang === 'kg'
-                ? 'Картаны ачуу үчүн жогорудагы «Маршрут түзүү» баскычын колдонуңуз.'
-                : 'Для построения маршрута нажмите «Построить маршрут» на карточке нужного филиала.'}
+              {tr(lang, {
+                ru: 'Для построения маршрута нажмите «Построить маршрут» на карточке нужного филиала.',
+                kg: 'Картаны ачуу үчүн жогорудагы «Маршрут түзүү» баскычын колдонуңуз.',
+                en: 'To get directions, press “Get directions” on the boutique card.',
+                ko: '길찾기는 원하는 매장 카드의 “길찾기” 버튼을 눌러 주세요.',
+              })}
             </p>
           </div>
         )}

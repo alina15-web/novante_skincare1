@@ -3,7 +3,7 @@ import { Heart, MessageCircle, ShoppingBag } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import type { Product } from '../types/store';
 import { formatPriceKgs } from '../utils/commerce';
-import { t } from '../utils/i18n';
+import { t, loc } from '../utils/i18n';
 
 interface ProductCardProps {
   product: Product;
@@ -43,7 +43,7 @@ export function ProductCard({ product, variant = 'light' }: ProductCardProps) {
           {!imgFailed && product.imageUrl ? (
             <img
               src={product.imageUrl}
-              alt={product.name[lang]}
+              alt={loc(product.name, lang)}
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
               className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
@@ -54,14 +54,14 @@ export function ProductCard({ product, variant = 'light' }: ProductCardProps) {
               <span className="font-editorial text-xl tracking-wide text-[#153E38]">
                 {product.brandName}
               </span>
-              <span className="mt-1 text-xs text-[#0E2B26]/70">{product.name[lang]}</span>
+              <span className="mt-1 text-xs text-[#0E2B26]/70">{loc(product.name, lang)}</span>
             </div>
           )}
 
           <button
             type="button"
             onClick={() => toggleFavorite(product.id)}
-            aria-label={`${labels.navFavorites}: ${product.name[lang]}`}
+            aria-label={`${labels.navFavorites}: ${loc(product.name, lang)}`}
             className={`absolute top-3 right-3 flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
               isFav
                 ? 'bg-[#153E38] text-white'
@@ -100,7 +100,7 @@ export function ProductCard({ product, variant = 'light' }: ProductCardProps) {
               }}
               className="hover:underline"
             >
-              {product.name[lang]}
+              {loc(product.name, lang)}
             </a>
           </h3>
 
@@ -109,7 +109,7 @@ export function ProductCard({ product, variant = 'light' }: ProductCardProps) {
               isLuxuryTheme ? 'text-white/75' : 'text-[#0E2B26]/70'
             }`}
           >
-            {product.description[lang]}
+            {loc(product.description, lang)}
           </p>
         </div>
       </div>

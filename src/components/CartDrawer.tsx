@@ -9,7 +9,7 @@ import {
   formatPriceKgs,
   OFFICIAL_WHATSAPP_NUMBER,
 } from '../utils/commerce';
-import { t } from '../utils/i18n';
+import { t, loc, tr } from '../utils/i18n';
 
 export function CartDrawer() {
   const {
@@ -66,7 +66,7 @@ export function CartDrawer() {
 
   const selectedBranch = branches.find((b) => b.id === branchId) || branches[0];
   const branchLabel = selectedBranch
-    ? `${selectedBranch.name[lang]} (${formatBranchPublicAddress(selectedBranch, lang)})`
+    ? `${loc(selectedBranch.name, lang)} (${formatBranchPublicAddress(selectedBranch, lang)})`
     : '';
 
   const handleApplyPromo = () => {
@@ -89,7 +89,7 @@ export function CartDrawer() {
         const p = productMap[c.productId];
         if (!p) return null;
         return {
-          name: p.name[lang],
+          name: loc(p.name, lang),
           brand: p.brandName,
           quantity: c.quantity,
           priceKgs: p.priceKgs,
@@ -118,18 +118,35 @@ export function CartDrawer() {
   const validateOrderFields = (): boolean => {
     setFormError(null);
     if (customerName.trim().length < 2) {
-      setFormError(lang === 'kg' ? 'Аты-жөнүңүздү жазыңыз.' : 'Пожалуйста, введите ваше имя.');
+      setFormError(
+        tr(lang, {
+          ru: 'Пожалуйста, введите ваше имя.',
+          kg: 'Аты-жөнүңүздү жазыңыз.',
+          en: 'Please enter your name.',
+          ko: '이름을 입력해 주세요.',
+        })
+      );
       return false;
     }
     if (customerPhone.replace(/\D/g, '').length < 9) {
       setFormError(
-        lang === 'kg' ? 'Телефон номериңизди туура жазыңыз.' : 'Укажите корректный номер телефона.'
+        tr(lang, {
+          ru: 'Укажите корректный номер телефона.',
+          kg: 'Телефон номериңизди туура жазыңыз.',
+          en: 'Please enter a valid phone number.',
+          ko: '올바른 전화번호를 입력해 주세요.',
+        })
       );
       return false;
     }
     if (deliveryType === 'delivery' && !deliveryAddress.trim()) {
       setFormError(
-        lang === 'kg' ? 'Жеткирүү дарегин жазыңыз.' : 'Укажите адрес доставки по Бишкеку.'
+        tr(lang, {
+          ru: 'Укажите адрес доставки по Бишкеку.',
+          kg: 'Жеткирүү дарегин жазыңыз.',
+          en: 'Please enter a delivery address in Bishkek.',
+          ko: '비슈케크 내 배송 주소를 입력해 주세요.',
+        })
       );
       return false;
     }
@@ -195,7 +212,7 @@ export function CartDrawer() {
               setCompletedOrder(null);
               setIsCartOpen(false);
             }}
-            aria-label="Закрыть корзину"
+            aria-label={tr(lang, { ru: "Закрыть корзину", kg: "Себетти жабуу", en: "Close cart", ko: "장바구니 닫기" })}
             className="p-2 text-[#0E2B26]/70 hover:text-[#0E2B26]"
           >
             <X className="h-5 w-5" />
@@ -291,7 +308,7 @@ export function CartDrawer() {
                     <div key={item.productId} className="flex gap-4 py-4">
                       <img
                         src={p.imageUrl}
-                        alt={p.name[lang]}
+                        alt={loc(p.name, lang)}
                         referrerPolicy="no-referrer"
                         className="h-20 w-20 shrink-0 bg-[#EEF2EF] object-cover"
                       />
@@ -301,12 +318,12 @@ export function CartDrawer() {
                             <p className="text-[11px] font-semibold uppercase text-[#153E38]">
                               {p.brandName}
                             </p>
-                            <p className="text-sm font-medium text-[#0E2B26]">{p.name[lang]}</p>
+                            <p className="text-sm font-medium text-[#0E2B26]">{loc(p.name, lang)}</p>
                           </div>
                           <button
                             type="button"
                             onClick={() => removeFromCart(p.id)}
-                            aria-label={`Удалить ${p.name[lang]}`}
+                            aria-label={`${tr(lang, { ru: 'Удалить', kg: 'Өчүрүү', en: 'Remove', ko: '삭제' })} ${loc(p.name, lang)}`}
                             className="p-1 text-[#0E2B26]/45 hover:text-red-700"
                           >
                             <Trash2 className="h-4 w-4" />
@@ -317,7 +334,7 @@ export function CartDrawer() {
                           <div className="flex items-center border border-[#153E38]/20">
                             <button
                               type="button"
-                              aria-label={`Уменьшить количество ${p.name[lang]}`}
+                              aria-label={`${tr(lang, { ru: 'Уменьшить количество', kg: 'Санын азайтуу', en: 'Decrease quantity', ko: '수량 줄이기' })} ${loc(p.name, lang)}`}
                               onClick={() => updateCartQty(p.id, item.quantity - 1)}
                               className="p-1.5 hover:bg-[#EEF2EF]"
                             >
@@ -328,7 +345,7 @@ export function CartDrawer() {
                             </span>
                             <button
                               type="button"
-                              aria-label={`Увеличить количество ${p.name[lang]}`}
+                              aria-label={`${tr(lang, { ru: 'Увеличить количество', kg: 'Санын көбөйтүү', en: 'Increase quantity', ko: '수량 늘리기' })} ${loc(p.name, lang)}`}
                               onClick={() => updateCartQty(p.id, item.quantity + 1)}
                               className="p-1.5 hover:bg-[#EEF2EF]"
                             >
@@ -411,7 +428,7 @@ export function CartDrawer() {
                   >
                     {branches.map((b) => (
                       <option key={b.id} value={b.id}>
-                        {b.name[lang]} — {formatBranchPublicAddress(b, lang)}
+                        {loc(b.name, lang)} — {formatBranchPublicAddress(b, lang)}
                       </option>
                     ))}
                   </select>

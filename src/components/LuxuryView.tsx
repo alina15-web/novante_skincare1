@@ -1,7 +1,7 @@
 import React from 'react';
 import { Sparkles } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { t } from '../utils/i18n';
+import { t, tr } from '../utils/i18n';
 import { ProductCard } from './ProductCard';
 
 export function LuxuryView() {
@@ -40,9 +40,12 @@ export function LuxuryView() {
       <section className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8 lg:py-20">
         {luxuryProducts.length === 0 ? (
           <p className="text-center text-sm text-[#B7CBB8]">
-            {lang === 'kg'
-              ? 'Азырынча премиум коллекцияга товарлар кошула элек.'
-              : 'В данный момент в премиальной коллекции нет доступных позиций.'}
+            {tr(lang, {
+              ru: 'В данный момент в премиальной коллекции нет доступных позиций.',
+              kg: 'Азырынча премиум коллекцияга товарлар кошула элек.',
+              en: 'There are no items in the premium collection at the moment.',
+              ko: '현재 프리미엄 컬렉션에 등록된 상품이 없습니다.',
+            })}
           </p>
         ) : (
           <div className="grid grid-cols-1 gap-8 md:grid-cols-2 lg:grid-cols-3">

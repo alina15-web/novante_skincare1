@@ -1,8 +1,11 @@
-export type Language = 'ru' | 'kg';
+export type Language = 'ru' | 'kg' | 'en' | 'ko';
 
+/** ru and kg are always filled; en/ko are optional and fall back to ru (see loc()). */
 export interface LocalizedText {
   ru: string;
   kg: string;
+  en?: string;
+  ko?: string;
 }
 
 export interface Brand {

@@ -14,9 +14,11 @@ import { useStore } from '../context/StoreContext';
 import {
   buildWhatsAppUrl,
   formatBranchPublicAddress,
+  formatPriceKgs,
   OFFICIAL_WHATSAPP_NUMBER,
 } from '../utils/commerce';
-import { t } from '../utils/i18n';
+import { t, loc, tr, LANGUAGES } from '../utils/i18n';
+import type { Language } from '../types/store';
 
 export function Header() {
   const {
@@ -62,7 +64,7 @@ export function Header() {
 
         {/* Zone 2: Concise single-line navigation links */}
         <nav
-          aria-label="Основная навигация"
+          aria-label={tr(lang, { ru: "Основная навигация", kg: "Негизги навигация", en: "Main navigation", ko: "주 메뉴" })}
           className="hidden lg:flex items-center gap-7 text-sm font-medium text-[#0E2B26]/80"
         >
           <a
@@ -114,7 +116,7 @@ export function Header() {
                       }}
                       className="px-3 py-2 text-sm text-[#0E2B26] transition-colors hover:bg-[#B7CBB8]/25 hover:text-[#153E38]"
                     >
-                      {cat.name[lang]}
+                      {loc(cat.name, lang)}
                     </a>
                   ))}
                   <a
@@ -172,35 +174,41 @@ export function Header() {
           </a>
         </nav>
 
-        {/* Zone 3: Utility cluster (Language RU/KG, Search, Favorites, Cart) */}
+        {/* Zone 3: Utility cluster (Language RU/KG/EN/KO, Search, Favorites, Cart) */}
         <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          {/* Narrow screens: a compact select keeps the header from overflowing */}
+          <select
+            value={lang}
+            onChange={(e) => setLang(e.target.value as Language)}
+            aria-label={tr(lang, { ru: 'Выбор языка', kg: 'Тилди тандоо', en: 'Language', ko: '언어 선택' })}
+            className="border border-[#153E38]/20 bg-transparent px-1.5 py-1.5 text-[11px] font-semibold text-[#0E2B26] sm:hidden"
+          >
+            {LANGUAGES.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.label}
+              </option>
+            ))}
+          </select>
           <div
             role="group"
-            aria-label="Выбор языка"
-            className="flex items-center border border-[#153E38]/20 text-[11px] font-semibold sm:text-xs"
+            aria-label={tr(lang, { ru: 'Выбор языка', kg: 'Тилди тандоо', en: 'Language', ko: '언어 선택' })}
+            className="hidden items-center border border-[#153E38]/20 text-xs font-semibold sm:flex"
           >
-            <button
-              type="button"
-              onClick={() => setLang('ru')}
-              className={`px-2 py-1.5 transition-colors whitespace-nowrap sm:px-2.5 ${
-                lang === 'ru'
-                  ? 'bg-[#153E38] text-white'
-                  : 'text-[#0E2B26] hover:bg-[#B7CBB8]/25'
-              }`}
-            >
-              RU
-            </button>
-            <button
-              type="button"
-              onClick={() => setLang('kg')}
-              className={`px-2 py-1.5 transition-colors whitespace-nowrap sm:px-2.5 ${
-                lang === 'kg'
-                  ? 'bg-[#153E38] text-white'
-                  : 'text-[#0E2B26] hover:bg-[#B7CBB8]/25'
-              }`}
-            >
-              KG
-            </button>
+            {LANGUAGES.map((l) => (
+              <button
+                key={l.code}
+                type="button"
+                onClick={() => setLang(l.code)}
+                aria-pressed={lang === l.code}
+                className={`px-2.5 py-1.5 transition-colors whitespace-nowrap ${
+                  lang === l.code
+                    ? 'bg-[#153E38] text-white'
+                    : 'text-[#0E2B26] hover:bg-[#B7CBB8]/25'
+                }`}
+              >
+                {l.label}
+              </button>
+            ))}
           </div>
 
           <button
@@ -239,7 +247,7 @@ export function Header() {
           <button
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
-            aria-label="Открыть меню"
+            aria-label={tr(lang, { ru: "Открыть меню", kg: "Менюну ачуу", en: "Open menu", ko: "메뉴 열기" })}
             className="flex h-9 w-9 items-center justify-center text-[#0E2B26] sm:h-10 sm:w-10 lg:hidden"
           >
             {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
@@ -299,9 +307,12 @@ export function Footer() {
             </p>
             <p className="mt-3 text-sm text-[#B7CBB8]">{labels.brandTagline}</p>
             <p className="mt-4 text-xs leading-relaxed text-white/70">
-              {lang === 'kg'
-                ? 'Бишкектеги профессионалдык жана корей косметикасынын, витаминдердин жана премиум кам көрүү каражаттарынын дүкөнү.'
-                : 'Бутик профессиональной и корейской косметики, витаминов и осознанного ухода за кожей в Бишкеке.'}
+              {tr(lang, {
+                ru: 'Бутик профессиональной и корейской косметики, витаминов и осознанного ухода за кожей в Бишкеке.',
+                kg: 'Бишкектеги профессионалдык жана корей косметикасынын, витаминдердин жана премиум кам көрүү каражаттарынын дүкөнү.',
+                en: 'A Bishkek boutique of professional and Korean cosmetics, vitamins and mindful skincare.',
+                ko: '비슈케크의 전문 화장품·한국 화장품·비타민 및 스킨케어 부티크.',
+              })}
             </p>
             <div className="mt-5 flex flex-wrap items-center gap-4">
               <a
@@ -317,9 +328,12 @@ export function Footer() {
                 href={
                   buildWhatsAppUrl(
                     settings.whatsappNumber || OFFICIAL_WHATSAPP_NUMBER,
-                    lang === 'kg'
-                      ? 'Саламатсызбы, NOVANTÉ Skincare! Кеңеш алгым келет.'
-                      : 'Здравствуйте, NOVANTÉ Skincare! Нужна консультация.'
+                    tr(lang, {
+                      ru: 'Здравствуйте, NOVANTÉ Skincare! Нужна консультация.',
+                      kg: 'Саламатсызбы, NOVANTÉ Skincare! Кеңеш алгым келет.',
+                      en: "Hello, NOVANTÉ Skincare! I'd like a consultation.",
+                      ko: '안녕하세요, NOVANTÉ Skincare! 상담을 받고 싶습니다.',
+                    })
                   ) || 'https://wa.me/996777660601'
                 }
                 target="_blank"
@@ -347,7 +361,7 @@ export function Footer() {
                     }}
                     className="hover:text-[#D9C7A0]"
                   >
-                    {cat.name[lang]}
+                    {loc(cat.name, lang)}
                   </a>
                 </li>
               ))}
@@ -369,7 +383,7 @@ export function Footer() {
                     }}
                     className="hover:text-[#D9C7A0]"
                   >
-                    {cat.name[lang]}
+                    {loc(cat.name, lang)}
                   </a>
                 </li>
               ))}
@@ -383,9 +397,9 @@ export function Footer() {
             <div className="mt-4 space-y-4 text-sm text-white/80">
               {branches.map((branch) => (
                 <div key={branch.id}>
-                  <p className="font-medium text-white">{branch.name[lang]}</p>
+                  <p className="font-medium text-white">{loc(branch.name, lang)}</p>
                   <p className="text-xs text-white/70">{formatBranchPublicAddress(branch, lang)}</p>
-                  <p className="text-xs text-[#B7CBB8]">{branch.hours[lang]}</p>
+                  <p className="text-xs text-[#B7CBB8]">{loc(branch.hours, lang)}</p>
                 </div>
               ))}
               <a
@@ -454,7 +468,7 @@ export function SearchModal() {
       className="fixed inset-0 z-50 flex items-start justify-center bg-[#0E2B26]/60 p-4 pt-20 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
-      aria-label="Поиск по каталогу"
+      aria-label={tr(lang, { ru: "Поиск по каталогу", kg: "Каталогдон издөө", en: "Search the catalog", ko: "카탈로그 검색" })}
     >
       <div className="w-full max-w-2xl bg-white p-6 shadow-2xl">
         <div className="flex items-center justify-between gap-4 border-b border-[#153E38]/15 pb-3">
@@ -478,7 +492,7 @@ export function SearchModal() {
           <button
             type="button"
             onClick={() => setIsSearchOpen(false)}
-            aria-label="Закрыть поиск"
+            aria-label={tr(lang, { ru: "Закрыть поиск", kg: "Издөөнү жабуу", en: "Close search", ko: "검색 닫기" })}
             className="p-2 text-[#0E2B26]/70 hover:text-[#0E2B26]"
           >
             <X className="h-5 w-5" />
@@ -502,10 +516,10 @@ export function SearchModal() {
                 >
                   <div>
                     <p className="text-xs font-semibold uppercase text-[#153E38]">{p.brandName}</p>
-                    <p className="text-sm font-medium text-[#0E2B26]">{p.name[lang]}</p>
+                    <p className="text-sm font-medium text-[#0E2B26]">{loc(p.name, lang)}</p>
                   </div>
                   <span className="tabular-nums text-sm font-semibold text-[#153E38]">
-                    {p.priceKgs.toLocaleString('ru-RU')} сом
+                    {formatPriceKgs(p.priceKgs, lang)}
                   </span>
                 </button>
               ))
@@ -538,17 +552,22 @@ export function WhatsAppPreviewModal() {
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#0E2B26]/60 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
-      aria-label="Оформление через WhatsApp"
+      aria-label={tr(lang, { ru: "Оформление через WhatsApp", kg: "WhatsApp аркылуу буйрутма", en: "Order via WhatsApp", ko: "WhatsApp 주문" })}
     >
       <div className="w-full max-w-lg bg-white p-6 shadow-2xl">
         <div className="flex items-start justify-between gap-4">
           <h3 className="font-editorial text-2xl font-semibold text-[#0E2B26]">
-            {lang === 'kg' ? 'WhatsApp буйрутма билдирүүсү' : 'Сообщение для заказа в WhatsApp'}
+            {tr(lang, {
+              ru: 'Сообщение для заказа в WhatsApp',
+              kg: 'WhatsApp буйрутма билдирүүсү',
+              en: 'WhatsApp order message',
+              ko: 'WhatsApp 주문 메시지',
+            })}
           </h3>
           <button
             type="button"
             onClick={() => setWhatsappFallback(null)}
-            aria-label="Закрыть"
+            aria-label={tr(lang, { ru: "Закрыть", kg: "Жабуу", en: "Close", ko: "닫기" })}
             className="p-1 text-[#0E2B26]/60 hover:text-[#0E2B26]"
           >
             <X className="h-5 w-5" />
@@ -556,9 +575,12 @@ export function WhatsAppPreviewModal() {
         </div>
 
         <p className="mt-2 text-xs leading-relaxed text-[#0E2B26]/70">
-          {lang === 'kg'
-            ? 'Дүкөндүн WhatsApp номери админ-панелде көрсөтүлө элек. Текстти көчүрүп алыңыз же админ-панелден номерди кошуңуз.'
-            : 'Номер WhatsApp магазина ещё не указан в настройках. Вы можете скопировать готовый текст заказа или задать реальный номер в админ-панели.'}
+          {tr(lang, {
+            ru: 'Номер WhatsApp магазина ещё не указан в настройках. Вы можете скопировать готовый текст заказа или задать реальный номер в админ-панели.',
+            kg: 'Дүкөндүн WhatsApp номери админ-панелде көрсөтүлө элек. Текстти көчүрүп алыңыз же админ-панелден номерди кошуңуз.',
+            en: "The store's WhatsApp number isn't set yet. You can copy the ready order text or set the number in the admin panel.",
+            ko: '매장 WhatsApp 번호가 아직 설정되지 않았습니다. 주문 내용을 복사하거나 관리자 페이지에서 번호를 등록해 주세요.',
+          })}
         </p>
 
         <pre className="mt-4 max-h-60 overflow-y-auto whitespace-pre-wrap bg-[#EEF2EF] p-4 font-sans text-xs leading-relaxed text-[#0E2B26]">
@@ -572,7 +594,11 @@ export function WhatsAppPreviewModal() {
             className="inline-flex items-center gap-2 bg-[#153E38] px-4 py-2.5 text-xs font-medium text-white hover:bg-[#10312C]"
           >
             <Copy className="h-4 w-4" />
-            <span>{copied ? (lang === 'kg' ? 'Көчүрүлдү' : 'Скопировано') : lang === 'kg' ? 'Текстти көчүрүү' : 'Скопировать текст'}</span>
+            <span>
+              {copied
+                ? tr(lang, { ru: 'Скопировано', kg: 'Көчүрүлдү', en: 'Copied', ko: '복사됨' })
+                : tr(lang, { ru: 'Скопировать текст', kg: 'Текстти көчүрүү', en: 'Copy text', ko: '텍스트 복사' })}
+            </span>
           </button>
 
           <button
@@ -583,7 +609,12 @@ export function WhatsAppPreviewModal() {
             }}
             className="text-xs font-medium text-[#153E38] underline underline-offset-4"
           >
-            {lang === 'kg' ? 'Админ-панелде номер кошуу' : 'Указать номер в админ-панели'}
+            {tr(lang, {
+              ru: 'Указать номер в админ-панели',
+              kg: 'Админ-панелде номер кошуу',
+              en: 'Set the number in the admin panel',
+              ko: '관리자 페이지에서 번호 등록',
+            })}
           </button>
         </div>
       </div>

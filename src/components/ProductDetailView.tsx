@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ArrowLeft, Heart, MessageCircle, ShoppingBag, Star } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatPriceKgs } from '../utils/commerce';
-import { t } from '../utils/i18n';
+import { t, loc, tr } from '../utils/i18n';
 
 interface ProductDetailViewProps {
   slug: string;
@@ -34,7 +34,7 @@ export function ProductDetailView({ slug }: ProductDetailViewProps) {
     return (
       <main className="mx-auto max-w-4xl px-4 py-20 text-center">
         <h1 className="font-editorial text-3xl text-[#0E2B26]">
-          {lang === 'kg' ? 'Товар табылган жок' : 'Товар не найден'}
+          {tr(lang, { ru: 'Товар не найден', kg: 'Товар табылган жок', en: 'Product not found', ko: '상품을 찾을 수 없습니다' })}
         </h1>
         <button
           type="button"
@@ -56,7 +56,14 @@ export function ProductDetailView({ slug }: ProductDetailViewProps) {
     setReviewError(null);
     setReviewNotice(null);
     if (!authorName.trim() || !comment.trim()) {
-      setReviewError(lang === 'kg' ? 'Атыңызды жана пикириңизди жазыңыз.' : 'Заполните имя и текст отзыва.');
+      setReviewError(
+        tr(lang, {
+          ru: 'Заполните имя и текст отзыва.',
+          kg: 'Атыңызды жана пикириңизди жазыңыз.',
+          en: 'Please enter your name and review.',
+          ko: '이름과 리뷰 내용을 입력해 주세요.',
+        })
+      );
       return;
     }
     try {
@@ -100,7 +107,7 @@ export function ProductDetailView({ slug }: ProductDetailViewProps) {
           <div className="aspect-[4/3] w-full overflow-hidden bg-[#EEF2EF] border border-[#153E38]/10">
             <img
               src={product.imageUrl}
-              alt={product.name[lang]}
+              alt={loc(product.name, lang)}
               referrerPolicy="no-referrer"
               className="h-full w-full object-cover"
             />
@@ -123,7 +130,7 @@ export function ProductDetailView({ slug }: ProductDetailViewProps) {
             </div>
 
             <h1 className="mt-3 font-editorial text-3xl font-medium text-[#0E2B26] sm:text-4xl">
-              {product.name[lang]}
+              {loc(product.name, lang)}
             </h1>
 
             <div className="mt-5 flex items-baseline gap-4">
@@ -136,7 +143,7 @@ export function ProductDetailView({ slug }: ProductDetailViewProps) {
             </div>
 
             <p className="mt-6 text-base leading-relaxed text-[#0E2B26]/80">
-              {product.description[lang]}
+              {loc(product.description, lang)}
             </p>
 
             {/* Purchase Controls */}
@@ -144,7 +151,7 @@ export function ProductDetailView({ slug }: ProductDetailViewProps) {
               <div className="flex items-center border border-[#153E38]/25">
                 <button
                   type="button"
-                  aria-label="Уменьшить количество"
+                  aria-label={tr(lang, { ru: "Уменьшить количество", kg: "Санын азайтуу", en: "Decrease quantity", ko: "수량 줄이기" })}
                   onClick={() => setQty((q) => Math.max(1, q - 1))}
                   className="px-4 py-3 text-sm font-semibold text-[#0E2B26] hover:bg-[#EEF2EF]"
                 >
@@ -155,7 +162,7 @@ export function ProductDetailView({ slug }: ProductDetailViewProps) {
                 </span>
                 <button
                   type="button"
-                  aria-label="Увеличить количество"
+                  aria-label={tr(lang, { ru: "Увеличить количество", kg: "Санын көбөйтүү", en: "Increase quantity", ko: "수량 늘리기" })}
                   onClick={() => setQty((q) => Math.min(Math.max(1, product.stock), q + 1))}
                   className="px-4 py-3 text-sm font-semibold text-[#0E2B26] hover:bg-[#EEF2EF]"
                 >
@@ -203,7 +210,7 @@ export function ProductDetailView({ slug }: ProductDetailViewProps) {
                   {labels.howToUseTitle}
                 </h2>
                 <p className="mt-2 text-sm leading-relaxed text-[#0E2B26]/80">
-                  {product.howToUse[lang]}
+                  {loc(product.howToUse, lang)}
                 </p>
               </div>
 
@@ -231,9 +238,12 @@ export function ProductDetailView({ slug }: ProductDetailViewProps) {
             </h2>
             {productReviews.length === 0 ? (
               <p className="mt-4 text-sm text-[#0E2B26]/65">
-                {lang === 'kg'
-                  ? 'Бул товар боюнча азырынча пикирлер жок.'
-                  : 'Пока нет опубликованных отзывов об этом средстве.'}
+                {tr(lang, {
+                  ru: 'Пока нет опубликованных отзывов об этом средстве.',
+                  kg: 'Бул товар боюнча азырынча пикирлер жок.',
+                  en: 'There are no reviews of this product yet.',
+                  ko: '아직 이 제품에 대한 리뷰가 없습니다.',
+                })}
               </p>
             ) : (
               <div className="mt-6 space-y-5">
@@ -279,24 +289,24 @@ export function ProductDetailView({ slug }: ProductDetailViewProps) {
 
                 <div>
                   <label className="block text-xs font-medium text-[#0E2B26]/80">
-                    {lang === 'kg' ? 'Баа' : 'Оценка'}
+                    {tr(lang, { ru: 'Оценка', kg: 'Баа', en: 'Rating', ko: '평점' })}
                   </label>
                   <select
                     value={rating}
                     onChange={(e) => setRating(Number(e.target.value))}
                     className="mt-1 w-full border border-[#153E38]/20 bg-white px-3.5 py-2.5 text-sm"
                   >
-                    <option value={5}>5 — Отлично</option>
-                    <option value={4}>4 — Хорошо</option>
-                    <option value={3}>3 — Нормально</option>
-                    <option value={2}>2 — Ниже ожиданий</option>
-                    <option value={1}>1 — Не подошло</option>
+                    <option value={5}>5 — {tr(lang, { ru: "Отлично", kg: "Эң жакшы", en: "Excellent", ko: "아주 좋아요" })}</option>
+                    <option value={4}>4 — {tr(lang, { ru: "Хорошо", kg: "Жакшы", en: "Good", ko: "좋아요" })}</option>
+                    <option value={3}>3 — {tr(lang, { ru: "Нормально", kg: "Орточо", en: "Okay", ko: "보통이에요" })}</option>
+                    <option value={2}>2 — {tr(lang, { ru: "Ниже ожиданий", kg: "Күткөндөн төмөн", en: "Below expectations", ko: "기대 이하예요" })}</option>
+                    <option value={1}>1 — {tr(lang, { ru: "Не подошло", kg: "Ылайык келген жок", en: "Not for me", ko: "맞지 않았어요" })}</option>
                   </select>
                 </div>
 
                 <div>
                   <label className="block text-xs font-medium text-[#0E2B26]/80">
-                    {lang === 'kg' ? 'Пикир' : 'Ваш отзыв'}
+                    {tr(lang, { ru: 'Ваш отзыв', kg: 'Пикир', en: 'Your review', ko: '리뷰 내용' })}
                   </label>
                   <textarea
                     rows={3}

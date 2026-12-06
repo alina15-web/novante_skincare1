@@ -14,6 +14,7 @@ import type {
   StoreBranch,
 } from '../types/store';
 import { buildWhatsAppOrderMessage, buildWhatsAppUrl } from '../utils/commerce';
+import { isLanguage, LANGUAGES, loc } from '../utils/i18n';
 
 interface WhatsAppFallbackState {
   message: string;
@@ -72,8 +73,12 @@ const StoreContext = createContext<StoreContextValue | null>(null);
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [lang, setLangState] = useState<Language>(() => {
     const saved = localStorage.getItem('novante_lang');
-    return saved === 'kg' ? 'kg' : 'ru';
+    return isLanguage(saved) ? saved : 'ru';
   });
+
+  useEffect(() => {
+    document.documentElement.lang = LANGUAGES.find((l) => l.code === lang)?.htmlLang || 'ru';
+  }, [lang]);
 
   const [route, setRoute] = useState<string>(() => window.location.pathname || '/');
   const [loading, setLoading] = useState(true);
@@ -118,7 +123,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const setLang = useCallback((nextLang: Language) => {
     setLangState(nextLang);
     localStorage.setItem('novante_lang', nextLang);
-    document.documentElement.lang = nextLang === 'kg' ? 'ky' : 'ru';
   }, []);
 
   const navigate = useCallback((path: string) => {
@@ -239,7 +243,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         lang,
         items: [
           {
-            name: product.name[lang],
+            name: loc(product.name, lang),
             brand: product.brandName,
             quantity: 1,
             priceKgs: product.priceKgs,

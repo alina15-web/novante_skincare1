@@ -6,7 +6,7 @@ import {
   formatBranchPublicAddress,
   OFFICIAL_WHATSAPP_NUMBER,
 } from '../utils/commerce';
-import { t } from '../utils/i18n';
+import { t, loc, tr } from '../utils/i18n';
 import { ProductCard } from './ProductCard';
 
 export function HomeView() {
@@ -26,8 +26,8 @@ export function HomeView() {
   const [showcaseTab, setShowcaseTab] = useState<'popular' | 'new' | 'bestsellers'>('popular');
 
   const activeBanner = banners[0];
-  const heroTitle = activeBanner?.title[lang] || labels.heroTitle;
-  const heroSubtitle = activeBanner?.subtitle[lang] || labels.heroSubtitle;
+  const heroTitle = loc(activeBanner?.title, lang) || labels.heroTitle;
+  const heroSubtitle = loc(activeBanner?.subtitle, lang) || labels.heroSubtitle;
   const heroImage =
     activeBanner?.imageUrl || '/src/assets/images/hero_novante_editorial_1796293317515.jpg';
 
@@ -68,7 +68,7 @@ export function HomeView() {
                 onClick={() => navigate(activeBanner?.ctaLink || '/catalog')}
                 className="inline-flex items-center gap-2.5 bg-[#D9C7A0] px-7 py-3.5 text-sm font-semibold text-[#0E2B26] transition-colors hover:bg-[#e5d5b3] whitespace-nowrap"
               >
-                <span>{activeBanner?.ctaText[lang] || labels.heroCtaCatalog}</span>
+                <span>{loc(activeBanner?.ctaText, lang) || labels.heroCtaCatalog}</span>
                 <ArrowRight className="h-4 w-4" />
               </button>
               <button
@@ -115,7 +115,12 @@ export function HomeView() {
               className="px-6 py-5 text-left transition-colors hover:bg-[#194A43]"
             >
               <span className="block font-editorial text-lg font-semibold tracking-wider text-white">
-                {lang === 'kg' ? 'Бишкек · 2 бутик' : 'Бишкек · 2 бутика'}
+                {tr(lang, {
+                  ru: 'Бишкек · 2 бутика',
+                  kg: 'Бишкек · 2 бутик',
+                  en: 'Bishkek · 2 boutiques',
+                  ko: '비슈케크 · 매장 2곳',
+                })}
               </span>
               <span className="mt-1 block text-xs text-[#B7CBB8]">10:00 — 21:00</span>
             </button>
@@ -228,10 +233,10 @@ export function HomeView() {
                     0{idx + 1}.
                   </span>
                   <h3 className="mt-3 font-editorial text-2xl font-medium text-[#0E2B26] group-hover:text-[#153E38]">
-                    {cat.name[lang]}
+                    {loc(cat.name, lang)}
                   </h3>
                   <p className="mt-2 text-sm leading-relaxed text-[#0E2B26]/70">
-                    {cat.description[lang]}
+                    {loc(cat.description, lang)}
                   </p>
                 </div>
                 <div className="mt-6 inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#153E38]">
@@ -285,7 +290,7 @@ export function HomeView() {
           {/* Stores Preview */}
           <div className="border border-[#153E38]/15 bg-white p-8">
             <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#153E38]">
-              Бишкек · Кыргызстан
+              {tr(lang, { ru: "Бишкек · Кыргызстан", kg: "Бишкек · Кыргызстан", en: "Bishkek · Kyrgyzstan", ko: "비슈케크 · 키르기스스탄" })}
             </p>
             <h2 className="mt-2 font-editorial text-3xl font-medium text-[#0E2B26]">
               {labels.sectionStores}
@@ -297,7 +302,7 @@ export function HomeView() {
                     {branch.imageUrl ? (
                       <img
                         src={branch.imageUrl}
-                        alt={branch.name[lang]}
+                        alt={loc(branch.name, lang)}
                         referrerPolicy="no-referrer"
                         className="h-16 w-20 shrink-0 object-cover bg-[#EEF2EF]"
                       />
@@ -307,11 +312,11 @@ export function HomeView() {
                       </div>
                     )}
                     <div className="min-w-0">
-                      <p className="font-medium text-[#0E2B26]">{branch.name[lang]}</p>
+                      <p className="font-medium text-[#0E2B26]">{loc(branch.name, lang)}</p>
                       <p className="mt-1 text-sm text-[#0E2B26]/75">
                         {formatBranchPublicAddress(branch, lang)}
                       </p>
-                      <p className="mt-1 text-xs text-[#153E38]">{branch.hours[lang]}</p>
+                      <p className="mt-1 text-xs text-[#153E38]">{loc(branch.hours, lang)}</p>
                     </div>
                   </div>
                 </div>
@@ -338,9 +343,12 @@ export function HomeView() {
                 href={
                   buildWhatsAppUrl(
                     settings.whatsappNumber || OFFICIAL_WHATSAPP_NUMBER,
-                    lang === 'kg'
-                      ? 'Саламатсызбы, NOVANTÉ Skincare! Косметика тандоого жардам бересизби?'
-                      : 'Здравствуйте, NOVANTÉ Skincare! Помогите подобрать уход.'
+                    tr(lang, {
+                      ru: 'Здравствуйте, NOVANTÉ Skincare! Помогите подобрать уход.',
+                      kg: 'Саламатсызбы, NOVANTÉ Skincare! Косметика тандоого жардам бересизби?',
+                      en: 'Hello, NOVANTÉ Skincare! Could you help me choose a skincare routine?',
+                      ko: '안녕하세요, NOVANTÉ Skincare! 스킨케어 추천을 부탁드립니다.',
+                    })
                   ) || 'https://wa.me/996777660601'
                 }
                 target="_blank"

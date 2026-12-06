@@ -3,7 +3,7 @@ import { Search, SlidersHorizontal } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import type { SortOption } from '../types/store';
 import { filterAndSortProducts } from '../utils/commerce';
-import { t } from '../utils/i18n';
+import { t, loc, tr } from '../utils/i18n';
 import { ProductCard } from './ProductCard';
 
 interface CatalogViewProps {
@@ -55,15 +55,18 @@ export function CatalogView({ initialCategorySlug, favoritesOnly = false }: Cata
   const pageTitle = favoritesOnly
     ? labels.navFavorites
     : activeCategory
-      ? activeCategory.name[lang]
+      ? loc(activeCategory.name, lang)
       : labels.navCatalog;
 
   const pageDesc = favoritesOnly
     ? ''
-    : activeCategory?.description[lang] ||
-      (lang === 'kg'
-        ? 'VERANUM, ORDICOSY, MODOOBAREUN — оригиналдуу корей косметикасы жана витаминдер.'
-        : 'VERANUM, ORDICOSY, MODOOBAREUN — оригинальная корейская косметика, витамины и уход.');
+    : loc(activeCategory?.description, lang) ||
+      tr(lang, {
+        ru: 'VERANUM, ORDICOSY, MODOOBAREUN — оригинальная корейская косметика, витамины и уход.',
+        kg: 'VERANUM, ORDICOSY, MODOOBAREUN — оригиналдуу корей косметикасы жана витаминдер.',
+        en: 'VERANUM, ORDICOSY, MODOOBAREUN — authentic Korean cosmetics, vitamins and skincare.',
+        ko: 'VERANUM, ORDICOSY, MODOOBAREUN — 정품 한국 화장품, 비타민 및 스킨케어.',
+      });
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
@@ -105,7 +108,7 @@ export function CatalogView({ initialCategorySlug, favoritesOnly = false }: Cata
                     : 'bg-[#E9EFEA] text-[#0E2B26] hover:bg-[#B7CBB8]/35'
                 }`}
               >
-                {cat.name[lang]}
+                {loc(cat.name, lang)}
               </button>
             ))}
           </div>
@@ -146,7 +149,7 @@ export function CatalogView({ initialCategorySlug, favoritesOnly = false }: Cata
           </select>
 
           <select
-            aria-label="Сортировка"
+            aria-label={tr(lang, { ru: "Сортировка", kg: "Иреттөө", en: "Sort", ko: "정렬" })}
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as SortOption)}
             className="border border-[#153E38]/20 bg-white px-3 py-2.5 text-xs font-medium text-[#0E2B26]"

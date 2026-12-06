@@ -35,6 +35,7 @@ import {
   formatBranchPublicAddress,
   isAllowedBrandOrCategoryName,
 } from './src/utils/commerce.js';
+import { isLanguage, loc, tr } from './src/utils/i18n.js';
 
 dotenv.config();
 
@@ -392,7 +393,7 @@ export function createApp() {
     }
 
     const db = getDb();
-    const safeLang: Language = lang === 'kg' ? 'kg' : 'ru';
+    const safeLang: Language = isLanguage(lang) ? lang : 'ru';
     const orderItems: OrderItem[] = [];
 
     for (const reqItem of items) {
@@ -406,13 +407,18 @@ export function createApp() {
       }
       if (product.stock < qty) {
         res.status(400).json({
-          error: `Недостаточно товара «${product.name[safeLang]}» в наличии (осталось ${product.stock}).`,
+          error: tr(safeLang, {
+            ru: `Недостаточно товара «${product.name.ru}» в наличии (осталось ${product.stock}).`,
+            kg: `«${product.name.kg}» товары жетишсиз (калганы ${product.stock}).`,
+            en: `Not enough “${loc(product.name, 'en')}” in stock (${product.stock} left).`,
+            ko: `“${loc(product.name, 'ko')}” 재고가 부족합니다 (남은 수량 ${product.stock}).`,
+          }),
         });
         return;
       }
       orderItems.push({
         productId: product.id,
-        productName: product.name[safeLang],
+        productName: loc(product.name, safeLang),
         brandName: product.brandName,
         priceKgs: product.priceKgs,
         quantity: qty,
@@ -426,12 +432,15 @@ export function createApp() {
     }
 
     const branch = db.branches.find((b) => b.id === branchId) || db.branches[0];
-    const branchDisplay = `${branch.name[safeLang]} (${formatBranchPublicAddress(branch, safeLang)})`;
+    const branchDisplay = `${loc(branch.name, safeLang)} (${formatBranchPublicAddress(branch, safeLang)})`;
     const branchLabel =
       mode === 'delivery'
-        ? safeLang === 'kg'
-          ? `Бишкек боюнча жеткирүү — ${branchDisplay}`
-          : `Доставка по Бишкеку — ${branchDisplay}`
+        ? `${tr(safeLang, {
+            ru: 'Доставка по Бишкеку',
+            kg: 'Бишкек боюнча жеткирүү',
+            en: 'Delivery in Bishkek',
+            ko: '비슈케크 배송',
+          })} — ${branchDisplay}`
         : branchDisplay;
 
     const totals = calculateCartTotals(items, db.products, {
@@ -497,7 +506,7 @@ export function createApp() {
     }
 
     const db = getDb();
-    const safeLang: Language = language === 'kg' ? 'kg' : 'ru';
+    const safeLang: Language = isLanguage(language) ? language : 'ru';
 
     const catalogSnapshot = db.products
       .filter((p) => p.isPublished !== false)
@@ -505,6 +514,8 @@ export function createApp() {
         id: p.id,
         nameRu: p.name.ru,
         nameKg: p.name.kg,
+        ...(p.name.en ? { nameEn: p.name.en } : {}),
+        ...(p.name.ko ? { nameKo: p.name.ko } : {}),
         brand: p.brandName,
         categories: p.categorySlugs,
         priceKgs: p.priceKgs,
@@ -537,8 +548,14 @@ export function createApp() {
 Слоган бренда: «Осознанный уход за кожей!».
 
 ЯЗЫК ОБЩЕНИЯ:
-- Сейчас выбран язык интерфейса: ${safeLang === 'kg' ? 'КЫРГЫЗСКИЙ (отвечай на кыргызском языке, если клиент не пишет явно на русском)' : 'РУССКИЙ (отвечай на русском языке, или на кыргызском, если клиент пишет на кыргызском)'}.
-- Свободно общайся как на русском, так и на кыргызском языке.
+- Сейчас выбран язык интерфейса: ${tr(safeLang, {
+      ru: 'РУССКИЙ (отвечай на русском языке, или на языке клиента, если он пишет на другом)',
+      kg: 'КЫРГЫЗСКИЙ (отвечай на кыргызском языке, если клиент не пишет явно на другом языке)',
+      en: 'АНГЛИЙСКИЙ (отвечай на английском языке, если клиент не пишет явно на другом языке)',
+      ko: 'КОРЕЙСКИЙ (отвечай на корейском языке, если клиент не пишет явно на другом языке)',
+    })}.
+- Свободно общайся на русском, кыргызском, английском и корейском языках.
+- Если в каталоге нет названия товара на языке ответа, переведи название аккуратно, сохранив название бренда латиницей. Цены всегда указывай в сомах (сом / som / 솜).
 
 СТРОГИЕ ПРАВИЛА ЧЕСТНОСТИ И БЕЗОПАСНОСТИ:
 1. Используй ТОЛЬКО реальные товары из каталога ниже. НИКОГДА не выдумывай названия товаров, цены, наличие на складе или составы (INCI), если в каталоге указано ingredientsProvided: null (честно скажи, что точный состав можно уточнить у консультанта в бутике или менеджера в WhatsApp).
@@ -586,7 +603,7 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
               properties: {
                 reply: {
                   type: Type.STRING,
-                  description: 'Helpful beauty consultation reply in Russian or Kyrgyz.',
+                  description: 'Helpful beauty consultation reply in Russian, Kyrgyz, English or Korean.',
                 },
                 recommendedProductIds: {
                   type: Type.ARRAY,
@@ -613,9 +630,12 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
         res.json({
           reply:
             parsed.reply ||
-            (safeLang === 'kg'
-              ? 'Териңиздин түрүн жана кам көрүү максатыңызды жазып кетсеңиз, ылайыктуу каражаттарды тандап берем.'
-              : 'Подскажите, пожалуйста, какой у вас тип кожи и какие задачи ухода для вас приоритетны?'),
+            tr(safeLang, {
+              ru: 'Подскажите, пожалуйста, какой у вас тип кожи и какие задачи ухода для вас приоритетны?',
+              kg: 'Териңиздин түрүн жана кам көрүү максатыңызды жазып кетсеңиз, ылайыктуу каражаттарды тандап берем.',
+              en: 'Could you tell me your skin type and which skincare goals matter most to you?',
+              ko: '피부 타입과 가장 중요하게 생각하시는 스킨케어 고민을 알려 주시겠어요?',
+            }),
           recommendedProductIds: safeRecommendedIds,
         });
         return;
@@ -630,9 +650,12 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
     console.error('Gemini API exhausted candidate models:', lastError);
     res.status(503).json({
       error:
-        safeLang === 'kg'
-          ? 'AI-консультант азыр жогорку жүктөмдө иштеп жатат. Бир нече секунддан кийин кайра аракет кылыңыз же WhatsApp аркылуу кайрылыңыз.'
-          : 'AI-консультант сейчас испытывает временную нагрузку. Пожалуйста, повторите запрос через несколько секунд или свяжитесь с консультантом в WhatsApp.',
+        tr(safeLang, {
+          ru: 'AI-консультант сейчас испытывает временную нагрузку. Пожалуйста, повторите запрос через несколько секунд или свяжитесь с консультантом в WhatsApp.',
+          kg: 'AI-консультант азыр жогорку жүктөмдө иштеп жатат. Бир нече секунддан кийин кайра аракет кылыңыз же WhatsApp аркылуу кайрылыңыз.',
+          en: 'The AI assistant is busy right now. Please try again in a few seconds or contact a consultant on WhatsApp.',
+          ko: 'AI 상담사가 현재 바쁩니다. 잠시 후 다시 시도하시거나 WhatsApp으로 상담원에게 문의해 주세요.',
+        }),
     });
   });
 
@@ -910,6 +933,7 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
       sku: body.sku !== undefined ? body.sku.trim() : existing.sku,
       name: body.name
         ? {
+            ...existing.name,
             ru: body.name.ru?.trim() || body.name.kg?.trim() || existing.name.ru,
             kg: body.name.kg?.trim() || body.name.ru?.trim() || existing.name.kg,
           }
@@ -923,6 +947,7 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
       imageUrl: body.imageUrl?.trim() || existing.imageUrl,
       description: body.description
         ? {
+            ...existing.description,
             ru: body.description.ru?.trim() ?? existing.description.ru,
             kg: body.description.kg?.trim() ?? existing.description.kg,
           }
@@ -930,6 +955,7 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
       ingredients: body.ingredients !== undefined ? body.ingredients.trim() : existing.ingredients,
       howToUse: body.howToUse
         ? {
+            ...existing.howToUse,
             ru: body.howToUse.ru?.trim() ?? existing.howToUse.ru,
             kg: body.howToUse.kg?.trim() ?? existing.howToUse.kg,
           }
@@ -1103,24 +1129,28 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
     const body = req.body as Partial<StoreBranch>;
     if (body.name) {
       branch.name = {
+        ...branch.name,
         ru: body.name.ru?.trim() || body.name.kg?.trim() || branch.name.ru,
         kg: body.name.kg?.trim() || body.name.ru?.trim() || branch.name.kg,
       };
     }
     if (body.mallOrLandmark) {
       branch.mallOrLandmark = {
+        ...branch.mallOrLandmark,
         ru: body.mallOrLandmark.ru?.trim() ?? branch.mallOrLandmark.ru,
         kg: body.mallOrLandmark.kg?.trim() ?? branch.mallOrLandmark.kg,
       };
     }
     if (body.streetAddress) {
       branch.streetAddress = {
+        ...branch.streetAddress,
         ru: body.streetAddress.ru?.trim() ?? branch.streetAddress.ru,
         kg: body.streetAddress.kg?.trim() ?? branch.streetAddress.kg,
       };
     }
     if (body.city) {
       branch.city = {
+        ...branch.city,
         ru: body.city.ru?.trim() || branch.city.ru,
         kg: body.city.kg?.trim() || branch.city.kg,
       };
@@ -1131,6 +1161,7 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
     }
     if (body.hours) {
       branch.hours = {
+        ...branch.hours,
         ru: body.hours.ru?.trim() || branch.hours.ru,
         kg: body.hours.kg?.trim() || branch.hours.kg,
       };

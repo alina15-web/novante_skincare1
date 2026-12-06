@@ -1,3 +1,4 @@
+import { loc, tr } from './i18n';
 import type {
   CartItem,
   Language,
@@ -19,8 +20,8 @@ export interface CartTotalsResult {
 
 export function formatPriceKgs(amount: number, lang: Language = 'ru'): string {
   const safe = Number.isFinite(amount) ? Math.max(0, Math.round(amount)) : 0;
-  const formatted = new Intl.NumberFormat('ru-RU').format(safe);
-  return `${formatted} ${lang === 'kg' ? 'сом' : 'сом'}`;
+  const formatted = new Intl.NumberFormat(lang === 'en' ? 'en-US' : 'ru-RU').format(safe);
+  return `${formatted} ${tr(lang, { ru: 'сом', kg: 'сом', en: 'som', ko: '솜' })}`;
 }
 
 export function calculateCartTotals(
@@ -127,11 +128,11 @@ export function filterAndSortProducts(
 
     if (query) {
       const haystack = [
-        product.name[lang],
+        loc(product.name, lang),
         product.name.ru,
         product.name.kg,
         product.brandName,
-        product.description[lang],
+        loc(product.description, lang),
         product.sku,
       ]
         .join(' ')
@@ -176,9 +177,9 @@ export const OFFICIAL_WHATSAPP_NUMBER = '+996777660601';
  * Unverified house numbers are withheld from public UI until confirmed by store admins.
  */
 export function formatBranchPublicAddress(branch: StoreBranch, lang: Language = 'ru'): string {
-  const street = branch.streetAddress[lang] || branch.streetAddress.ru;
-  const landmark = branch.mallOrLandmark[lang] || branch.mallOrLandmark.ru;
-  const city = branch.city[lang] || branch.city.ru;
+  const street = loc(branch.streetAddress, lang);
+  const landmark = loc(branch.mallOrLandmark, lang);
+  const city = loc(branch.city, lang);
   const verifiedHouse = branch.houseNumberVerified && branch.houseNumber.trim()
     ? `, ${branch.houseNumber.trim()}`
     : '';
@@ -207,14 +208,55 @@ export function buildWhatsAppOrderMessage(params: {
   comment?: string;
   orderNumber?: string;
 }): string {
-  const isKg = params.lang === 'kg';
+  const L = tr(params.lang, {
+    ru: {
+      greeting: 'Здравствуйте, NOVANTÉ Skincare! Новый заказ',
+      qty: 'Количество товаров',
+      discount: 'Скидка',
+      delivery: 'Доставка',
+      total: 'Общая стоимость',
+      branch: 'Выбранный филиал',
+      name: 'Имя',
+      phone: 'Телефон',
+      comment: 'Комментарий',
+    },
+    kg: {
+      greeting: 'Саламатсызбы, NOVANTÉ Skincare! Жаңы буйрутма',
+      qty: 'Товарлардын саны',
+      discount: 'Арзандатуу',
+      delivery: 'Жеткирүү',
+      total: 'Жалпы баасы',
+      branch: 'Тандалган филиал',
+      name: 'Аты',
+      phone: 'Телефон',
+      comment: 'Комментарий',
+    },
+    en: {
+      greeting: 'Hello, NOVANTÉ Skincare! New order',
+      qty: 'Number of items',
+      discount: 'Discount',
+      delivery: 'Delivery',
+      total: 'Total',
+      branch: 'Selected boutique',
+      name: 'Name',
+      phone: 'Phone',
+      comment: 'Comment',
+    },
+    ko: {
+      greeting: '안녕하세요, NOVANTÉ Skincare! 새 주문',
+      qty: '상품 수량',
+      discount: '할인',
+      delivery: '배송비',
+      total: '총 금액',
+      branch: '선택한 매장',
+      name: '이름',
+      phone: '전화번호',
+      comment: '요청사항',
+    },
+  });
   const lines: string[] = [];
 
-  lines.push(
-    isKg
-      ? `Саламатсызбы, NOVANTÉ Skincare! Жаңы буйрутма${params.orderNumber ? ` (${params.orderNumber})` : ''}:`
-      : `Здравствуйте, NOVANTÉ Skincare! Новый заказ${params.orderNumber ? ` (${params.orderNumber})` : ''}:`
-  );
+  lines.push(`${L.greeting}${params.orderNumber ? ` (${params.orderNumber})` : ''}:`);
   lines.push('');
 
   let totalQty = 0;
@@ -228,31 +270,31 @@ export function buildWhatsAppOrderMessage(params: {
 
   lines.push('');
   if (totalQty > 0) {
-    lines.push(`${isKg ? 'Товарлардын саны' : 'Количество товаров'}: ${totalQty}`);
+    lines.push(`${L.qty}: ${totalQty}`);
   }
   if (params.discountKgs && params.discountKgs > 0) {
     lines.push(
-      `${isKg ? 'Арзандатуу' : 'Скидка'}${params.promoCode ? ` (${params.promoCode})` : ''}: -${formatPriceKgs(params.discountKgs, params.lang)}`
+      `${L.discount}${params.promoCode ? ` (${params.promoCode})` : ''}: -${formatPriceKgs(params.discountKgs, params.lang)}`
     );
   }
   if (params.deliveryFeeKgs && params.deliveryFeeKgs > 0) {
-    lines.push(`${isKg ? 'Жеткирүү' : 'Доставка'}: ${formatPriceKgs(params.deliveryFeeKgs, params.lang)}`);
+    lines.push(`${L.delivery}: ${formatPriceKgs(params.deliveryFeeKgs, params.lang)}`);
   }
-  lines.push(`${isKg ? 'Жалпы баасы' : 'Общая стоимость'}: ${formatPriceKgs(params.totalKgs, params.lang)}`);
+  lines.push(`${L.total}: ${formatPriceKgs(params.totalKgs, params.lang)}`);
 
   if (params.branchLabel) {
     lines.push(
-      `${isKg ? 'Тандалган филиал' : 'Выбранный филиал'}: ${params.branchLabel}${params.deliveryAddress ? ` (${params.deliveryAddress})` : ''}`
+      `${L.branch}: ${params.branchLabel}${params.deliveryAddress ? ` (${params.deliveryAddress})` : ''}`
     );
   }
   if (params.customerName) {
-    lines.push(`${isKg ? 'Аты' : 'Имя'}: ${params.customerName}`);
+    lines.push(`${L.name}: ${params.customerName}`);
   }
   if (params.customerPhone) {
-    lines.push(`${isKg ? 'Телефон' : 'Телефон'}: ${params.customerPhone}`);
+    lines.push(`${L.phone}: ${params.customerPhone}`);
   }
   if (params.comment) {
-    lines.push(`${isKg ? 'Комментарий' : 'Комментарий'}: ${params.comment}`);
+    lines.push(`${L.comment}: ${params.comment}`);
   }
 
   return lines.join('\n');

@@ -6,7 +6,7 @@ import {
   formatPriceKgs,
   OFFICIAL_WHATSAPP_NUMBER,
 } from '../utils/commerce';
-import { t } from '../utils/i18n';
+import { t, loc, tr } from '../utils/i18n';
 
 interface ChatMessage {
   id: string;
@@ -94,18 +94,28 @@ export function AiAssistantDrawer() {
     }
   };
 
-  const quickPrompts =
-    lang === 'kg'
-      ? [
-          'Кургак териге эртең мененки жана кечки кам көрүү тандап бериңиз',
-          'Кандай витаминдер бар?',
-          'Дүкөндөрдүн даректери жана жеткирүү шарттары',
-        ]
-      : [
-          'Помогите определить тип кожи и подобрать утренний и вечерний уход',
-          'Какие корейские витамины и маски сейчас в наличии?',
-          'Адреса магазинов в Бишкеке и условия доставки',
-        ];
+  const quickPrompts = tr(lang, {
+    ru: [
+      'Помогите определить тип кожи и подобрать утренний и вечерний уход',
+      'Какие корейские витамины и маски сейчас в наличии?',
+      'Адреса магазинов в Бишкеке и условия доставки',
+    ],
+    kg: [
+      'Кургак териге эртең мененки жана кечки кам көрүү тандап бериңиз',
+      'Кандай витаминдер бар?',
+      'Дүкөндөрдүн даректери жана жеткирүү шарттары',
+    ],
+    en: [
+      'Help me identify my skin type and build a morning and evening routine',
+      'Which Korean vitamins and masks are in stock right now?',
+      'Store addresses in Bishkek and delivery terms',
+    ],
+    ko: [
+      '피부 타입을 알려 주시고 아침·저녁 루틴을 추천해 주세요',
+      '지금 재고가 있는 한국 비타민과 마스크는 무엇인가요?',
+      '비슈케크 매장 주소와 배송 조건이 궁금해요',
+    ],
+  });
 
   const activeWhatsapp = settings.whatsappNumber || OFFICIAL_WHATSAPP_NUMBER;
   const lastUserMessage = [...messages].reverse().find((m) => m.role === 'user')?.text;
@@ -113,20 +123,29 @@ export function AiAssistantDrawer() {
     buildWhatsAppUrl(
       activeWhatsapp,
       lastUserMessage
-        ? lang === 'kg'
-          ? `Саламатсызбы, NOVANTÉ менеджери! Менин суроом: ${lastUserMessage}`
-          : `Здравствуйте, менеджер NOVANTÉ! Мой вопрос после подбора ухода: ${lastUserMessage}`
-        : lang === 'kg'
-          ? 'Саламатсызбы, NOVANTÉ! Кам көрүү боюнча менеджердин кеңеши керек эле.'
-          : 'Здравствуйте, NOVANTÉ! Нужна консультация менеджера по уходу за кожей.'
+        ? tr(lang, {
+            ru: `Здравствуйте, менеджер NOVANTÉ! Мой вопрос после подбора ухода: ${lastUserMessage}`,
+            kg: `Саламатсызбы, NOVANTÉ менеджери! Менин суроом: ${lastUserMessage}`,
+            en: `Hello, NOVANTÉ manager! My question after the skincare consultation: ${lastUserMessage}`,
+            ko: `안녕하세요, NOVANTÉ 매니저님! 상담 후 질문이 있습니다: ${lastUserMessage}`,
+          })
+        : tr(lang, {
+            ru: 'Здравствуйте, NOVANTÉ! Нужна консультация менеджера по уходу за кожей.',
+            kg: 'Саламатсызбы, NOVANTÉ! Кам көрүү боюнча менеджердин кеңеши керек эле.',
+            en: "Hello, NOVANTÉ! I'd like a manager's advice on skincare.",
+            ko: '안녕하세요, NOVANTÉ! 스킨케어 관련 매니저 상담을 받고 싶습니다.',
+          })
     ) || 'https://wa.me/996777660601';
 
   const floatingWhatsappHref =
     buildWhatsAppUrl(
       activeWhatsapp,
-      lang === 'kg'
-        ? 'Саламатсызбы, NOVANTÉ Skincare! Косметика боюнча кеңеш алгым келет.'
-        : 'Здравствуйте, NOVANTÉ Skincare! Хочу проконсультироваться по выбору косметики.'
+      tr(lang, {
+        ru: 'Здравствуйте, NOVANTÉ Skincare! Хочу проконсультироваться по выбору косметики.',
+        kg: 'Саламатсызбы, NOVANTÉ Skincare! Косметика боюнча кеңеш алгым келет.',
+        en: "Hello, NOVANTÉ Skincare! I'd like advice on choosing cosmetics.",
+        ko: '안녕하세요, NOVANTÉ Skincare! 화장품 선택에 대해 상담받고 싶습니다.',
+      })
     ) || 'https://wa.me/996777660601';
 
   return (
@@ -178,7 +197,7 @@ export function AiAssistantDrawer() {
               <button
                 type="button"
                 onClick={() => setIsAiOpen(false)}
-                aria-label="Закрыть AI-консультант"
+                aria-label={tr(lang, { ru: "Закрыть AI-консультант", kg: "AI-консультантты жабуу", en: "Close AI assistant", ko: "AI 상담 닫기" })}
                 className="p-1.5 text-white/80 hover:text-white"
               >
                 <X className="h-5 w-5" />
@@ -216,7 +235,7 @@ export function AiAssistantDrawer() {
                             <div className="flex items-center gap-3 min-w-0">
                               <img
                                 src={prod.imageUrl}
-                                alt={prod.name[lang]}
+                                alt={loc(prod.name, lang)}
                                 referrerPolicy="no-referrer"
                                 className="h-12 w-12 shrink-0 object-cover bg-[#EEF2EF]"
                               />
@@ -232,7 +251,7 @@ export function AiAssistantDrawer() {
                                   }}
                                   className="truncate block max-w-full text-left text-xs font-medium text-[#0E2B26] hover:underline"
                                 >
-                                  {prod.name[lang]}
+                                  {loc(prod.name, lang)}
                                 </button>
                                 <p className="tabular-nums text-xs font-semibold text-[#153E38]">
                                   {formatPriceKgs(prod.priceKgs, lang)} ·{' '}
@@ -244,7 +263,7 @@ export function AiAssistantDrawer() {
                               type="button"
                               disabled={prod.stock <= 0}
                               onClick={() => addToCart(prod.id, 1)}
-                              aria-label={`${labels.addToCart}: ${prod.name[lang]}`}
+                              aria-label={`${labels.addToCart}: ${loc(prod.name, lang)}`}
                               className="shrink-0 bg-[#153E38] p-2 text-white hover:bg-[#10312C] disabled:opacity-40"
                             >
                               <ShoppingBag className="h-4 w-4" />

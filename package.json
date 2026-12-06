@@ -10,7 +10,9 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "db:migrate": "tsx scripts/migrate-to-turso.ts"
+    "db:migrate": "tsx scripts/migrate-to-turso.ts",
+    "i18n:export": "tsx scripts/translations.ts export",
+    "i18n:apply": "tsx scripts/translations.ts apply"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",
