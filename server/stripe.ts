@@ -6,7 +6,8 @@ let client: Stripe | null = null;
 let clientKey = '';
 
 function secretKey(): string {
-  return process.env.STRIPE_SECRET_KEY?.trim() || '';
+  // Tolerate a key pasted into the hosting dashboard with quotes or stray whitespace.
+  return (process.env.STRIPE_SECRET_KEY || '').trim().replace(/^['"]+|['"]+$/g, '').trim();
 }
 
 export function isStripeEnabled(): boolean {

@@ -631,8 +631,11 @@ export function createApp() {
       saveDb(db);
       res.status(201).json({ url: session.url, orderId: order.id });
     } catch (err) {
-      console.error('Stripe checkout error:', err);
+      const stripeErr = err as { type?: string; code?: string; statusCode?: number; message?: string };
+      console.error('Stripe checkout error:', stripeErr.type, stripeErr.code, stripeErr.message, err);
       res.status(502).json({
+        // Not shown to buyers; lets the owner see why Stripe refused (no secrets included).
+        reason: [stripeErr.type, stripeErr.code, stripeErr.statusCode].filter(Boolean).join(' ') || 'unknown',
         error: tr(lang, {
           ru: 'Не удалось открыть страницу оплаты. Попробуйте ещё раз или оформите заказ с оплатой при получении.',
           kg: 'Төлөм барагын ачуу мүмкүн болбоду. Кайра аракет кылыңыз же алганда төлөңүз.',
