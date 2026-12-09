@@ -136,7 +136,17 @@ export interface Order {
   items: OrderItem[];
   status: OrderStatus;
   createdAt: string;
+  /** 'cash' (pay at pickup / on delivery) or 'card' (Stripe Checkout). Missing = 'cash'. */
+  paymentMethod?: PaymentMethod;
+  paymentStatus?: PaymentStatus;
+  stripeSessionId?: string;
+  paidAt?: string;
+  /** Server-only secret that lets the buyer's return page cancel an unpaid card order. */
+  paymentToken?: string;
 }
+
+export type PaymentMethod = 'cash' | 'card';
+export type PaymentStatus = 'unpaid' | 'pending' | 'paid' | 'cancelled';
 
 export interface SiteSettings {
   whatsappNumber: string;

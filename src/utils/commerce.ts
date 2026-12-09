@@ -1,4 +1,4 @@
-import { loc, tr } from './i18n';
+import { loc, tr } from './i18n.js';
 import type {
   CartItem,
   Language,

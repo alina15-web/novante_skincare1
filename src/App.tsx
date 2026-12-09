@@ -4,6 +4,7 @@ import { AdminView } from './components/AdminView';
 import { AiAssistantDrawer } from './components/AiAssistantDrawer';
 import { CartDrawer } from './components/CartDrawer';
 import { CatalogView } from './components/CatalogView';
+import { CheckoutResultView } from './components/CheckoutResultView';
 import { HomeView } from './components/HomeView';
 import { InstagramView } from './components/InstagramView';
 import {
@@ -48,6 +49,12 @@ function AppShell() {
     }
     if (route === '/admin') {
       return <AdminView />;
+    }
+    if (route === '/checkout/success') {
+      return <CheckoutResultView outcome="success" />;
+    }
+    if (route === '/checkout/cancel') {
+      return <CheckoutResultView outcome="cancel" />;
     }
     return <HomeView />;
   };

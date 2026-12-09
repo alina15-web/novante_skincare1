@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
-import { CheckCircle2, MessageCircle, Minus, Plus, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, CreditCard, MessageCircle, Minus, Plus, Trash2, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import type { Order, Product } from '../types/store';
+import type { Order, PaymentMethod, Product } from '../types/store';
 import {
   buildWhatsAppOrderMessage,
   calculateCartTotals,
@@ -44,6 +44,36 @@ export function CartDrawer() {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [cardPayments, setCardPayments] = useState<{ cardEnabled: boolean; testMode: boolean }>({
+    cardEnabled: false,
+    testMode: false,
+  });
+
+  useEffect(() => {
+    if (!isCartOpen) return;
+    let cancelled = false;
+    fetch('/api/payments/config')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg: { cardEnabled?: boolean; testMode?: boolean } | null) => {
+        if (!cancelled && cfg) {
+          setCardPayments({ cardEnabled: Boolean(cfg.cardEnabled), testMode: Boolean(cfg.testMode) });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [isCartOpen]);
+
+  // Coming back from Stripe with the browser's Back button restores this page from cache.
+  useEffect(() => {
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setSubmitting(false);
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
 
   const productMap = useMemo(() => {
     const map: Record<string, Product> = {};
@@ -157,22 +187,48 @@ export function CartDrawer() {
     e.preventDefault();
     if (!validateOrderFields()) return;
 
+    const orderPayload = JSON.stringify({
+      customerName: customerName.trim(),
+      customerPhone: customerPhone.trim(),
+      branchId: selectedBranch?.id || 'branch-1',
+      deliveryType,
+      deliveryAddress: deliveryAddress.trim(),
+      comment: comment.trim(),
+      promoCode: totals.appliedPromo?.code || '',
+      items: cart,
+      lang,
+    });
+
     try {
       setSubmitting(true);
+
+      if (paymentMethod === 'card' && cardPayments.cardEnabled) {
+        const res = await fetch('/api/checkout/stripe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: orderPayload,
+        });
+        const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+        if (!res.ok || !data.url) {
+          throw new Error(
+            data.error ||
+              tr(lang, {
+                ru: 'Не удалось открыть страницу оплаты.',
+                kg: 'Төлөм барагын ачуу мүмкүн болбоду.',
+                en: 'Could not open the payment page.',
+                ko: '결제 페이지를 열 수 없습니다.',
+              })
+          );
+        }
+        // The cart is cleared on the success page, once Stripe confirms the payment.
+        window.location.assign(data.url);
+        return;
+      }
+
       const res = await fetch('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          customerName: customerName.trim(),
-          customerPhone: customerPhone.trim(),
-          branchId: selectedBranch?.id || 'branch-1',
-          deliveryType,
-          deliveryAddress: deliveryAddress.trim(),
-          comment: comment.trim(),
-          promoCode: totals.appliedPromo?.code || '',
-          items: cart,
-          lang,
-        }),
+        body: orderPayload,
       });
       const data = (await res.json()) as { order?: Order; error?: string };
       if (!res.ok || !data.order) {
@@ -183,10 +239,13 @@ export function CartDrawer() {
       await refreshStore();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Ошибка оформления заказа.');
-    } finally {
       setSubmitting(false);
+      return;
     }
+    setSubmitting(false);
   };
+
+  const payByCard = paymentMethod === 'card' && cardPayments.cardEnabled;
 
   const handleWhatsAppCheckout = () => {
     if (!validateOrderFields()) return;
@@ -490,6 +549,81 @@ export function CartDrawer() {
                   />
                 </div>
 
+                {cardPayments.cardEnabled && (
+                  <fieldset>
+                    <legend className="block text-xs font-medium text-[#0E2B26]/80">
+                      {tr(lang, {
+                        ru: 'Способ оплаты',
+                        kg: 'Төлөө ыкмасы',
+                        en: 'Payment method',
+                        ko: '결제 방법',
+                      })}
+                    </legend>
+                    <div className="mt-1 grid grid-cols-2 gap-2">
+                      {(
+                        [
+                          [
+                            'cash',
+                            tr(lang, {
+                              ru: 'При получении',
+                              kg: 'Алганда төлөө',
+                              en: 'Pay on receipt',
+                              ko: '수령 시 결제',
+                            }),
+                          ],
+                          [
+                            'card',
+                            tr(lang, {
+                              ru: 'Картой онлайн',
+                              kg: 'Карта менен онлайн',
+                              en: 'Card online',
+                              ko: '온라인 카드 결제',
+                            }),
+                          ],
+                        ] as Array<[PaymentMethod, string]>
+                      ).map(([value, label]) => (
+                        <button
+                          key={value}
+                          type="button"
+                          aria-pressed={paymentMethod === value}
+                          onClick={() => setPaymentMethod(value)}
+                          className={`inline-flex items-center justify-center gap-1.5 border px-3 py-2.5 text-xs font-medium ${
+                            paymentMethod === value
+                              ? 'border-[#153E38] bg-[#153E38] text-white'
+                              : 'border-[#153E38]/20 text-[#0E2B26]'
+                          }`}
+                        >
+                          {value === 'card' && <CreditCard className="h-3.5 w-3.5 shrink-0" />}
+                          <span>{label}</span>
+                        </button>
+                      ))}
+                    </div>
+                    {paymentMethod === 'card' && (
+                      <p className="mt-2 text-[11px] leading-relaxed text-[#0E2B26]/70">
+                        {tr(lang, {
+                          ru: 'Оплата проходит на защищённой странице Stripe.',
+                          kg: 'Төлөм Stripe коопсуз барагында жүрөт.',
+                          en: 'Payment happens on a secure Stripe page.',
+                          ko: '결제는 안전한 Stripe 페이지에서 진행됩니다.',
+                        })}
+                        {cardPayments.testMode && (
+                          <>
+                            {' '}
+                            <span className="font-semibold text-amber-800">
+                              {tr(lang, {
+                                ru: 'Тестовый режим: деньги не списываются. Карта 4242 4242 4242 4242, любой будущий срок и CVC.',
+                                kg: 'Тест режими: акча чегерилбейт. Карта 4242 4242 4242 4242, каалаган келечек мөөнөт жана CVC.',
+                                en: 'Test mode: no real charge. Card 4242 4242 4242 4242, any future date and CVC.',
+                                ko: '테스트 모드: 실제 결제되지 않습니다. 카드 4242 4242 4242 4242, 임의의 미래 날짜와 CVC.',
+                              })}
+                            </span>
+                          </>
+                        )}
+                      </p>
+                    )}
+                  </fieldset>
+                )}
+
                 {formError && <p className="text-xs font-medium text-red-700">{formError}</p>}
               </form>
             </div>
@@ -541,7 +675,14 @@ export function CartDrawer() {
                 disabled={submitting}
                 className="bg-[#153E38] px-4 py-3 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#10312C] disabled:opacity-50"
               >
-                {labels.placeOrder}
+                {payByCard
+                  ? tr(lang, {
+                      ru: 'Оплатить картой',
+                      kg: 'Карта менен төлөө',
+                      en: 'Pay by card',
+                      ko: '카드로 결제',
+                    })
+                  : labels.placeOrder}
               </button>
               <button
                 type="button"

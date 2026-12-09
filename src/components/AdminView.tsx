@@ -1306,6 +1306,36 @@ export function AdminView() {
                         <p className="mt-1 text-xs text-[#052F29]/70">
                           {ord.customerName} · {ord.customerPhone} · {ord.branchLabel}
                         </p>
+                        <p className="mt-1 text-xs font-medium">
+                          {ord.paymentMethod === 'card' ? (
+                            <span
+                              className={
+                                ord.paymentStatus === 'paid'
+                                  ? 'text-[#064B40]'
+                                  : ord.paymentStatus === 'pending'
+                                    ? 'text-amber-700'
+                                    : 'text-red-700'
+                              }
+                            >
+                              {'Карта (Stripe): '}
+                              {ord.paymentStatus === 'paid'
+                                ? isKg
+                                  ? 'төлөндү'
+                                  : 'оплачено'
+                                : ord.paymentStatus === 'pending'
+                                  ? isKg
+                                    ? 'төлөм күтүлүүдө'
+                                    : 'ожидает оплаты'
+                                  : isKg
+                                    ? 'төлөнгөн жок'
+                                    : 'не оплачено'}
+                            </span>
+                          ) : (
+                            <span className="text-[#052F29]/70">
+                              {isKg ? 'Алганда төлөө' : 'Оплата при получении'}
+                            </span>
+                          )}
+                        </p>
                         {ord.comment && (
                           <p className="mt-1 text-xs text-[#064B40]">Комментарий: {ord.comment}</p>
                         )}

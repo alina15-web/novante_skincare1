@@ -15,7 +15,9 @@ import {
   saveDb,
   saveMediaFile,
   verifyPasswordHash,
+  type StoreDatabase,
 } from './server/db.js';
+import { getStripe, isStripeEnabled, isStripeTestMode } from './server/stripe.js';
 import type {
   Banner,
   Brand,
@@ -248,6 +250,154 @@ function databaseMiddleware(req: Request, res: Response, next: NextFunction): vo
   );
 }
 
+
+// ---- Orders ----
+type OrderRequestBody = {
+  customerName?: string;
+  customerPhone?: string;
+  branchId?: string;
+  deliveryType?: 'pickup' | 'delivery';
+  deliveryAddress?: string;
+  comment?: string;
+  promoCode?: string;
+  items?: Array<{ productId: string; quantity: number }>;
+  lang?: Language;
+};
+
+type PreparedOrder = { ok: true; order: Order } | { ok: false; error: string };
+
+/** Validates a checkout request against current prices and stock and builds the order (not saved, stock untouched). */
+function prepareOrder(db: StoreDatabase, body: OrderRequestBody): PreparedOrder {
+  const {
+    customerName,
+    customerPhone,
+    branchId,
+    deliveryType,
+    deliveryAddress,
+    comment,
+    promoCode,
+    items,
+    lang,
+  } = body || {};
+
+  if (!customerName?.trim() || customerName.trim().length < 2) {
+    return { ok: false, error: 'Укажите ваше имя.' };
+  }
+  const cleanPhone = (customerPhone || '').replace(/\s+/g, ' ').trim();
+  if (cleanPhone.replace(/\D/g, '').length < 9) {
+    return { ok: false, error: 'Укажите корректный номер телефона.' };
+  }
+  if (!Array.isArray(items) || items.length === 0) {
+    return { ok: false, error: 'Корзина пуста.' };
+  }
+
+  const safeLang: Language = isLanguage(lang) ? lang : 'ru';
+  const orderItems: OrderItem[] = [];
+
+  for (const reqItem of items) {
+    const product = db.products.find(
+      (p) => p.id === reqItem.productId && p.isPublished !== false
+    );
+    const qty = Math.floor(Number(reqItem.quantity) || 0);
+    if (!product || qty <= 0) {
+      return { ok: false, error: 'Один из товаров в корзине недоступен.' };
+    }
+    if (product.stock < qty) {
+      return {
+        ok: false,
+        error: tr(safeLang, {
+          ru: `Недостаточно товара «${product.name.ru}» в наличии (осталось ${product.stock}).`,
+          kg: `«${product.name.kg}» товары жетишсиз (калганы ${product.stock}).`,
+          en: `Not enough “${loc(product.name, 'en')}” in stock (${product.stock} left).`,
+          ko: `“${loc(product.name, 'ko')}” 재고가 부족합니다 (남은 수량 ${product.stock}).`,
+        }),
+      };
+    }
+    orderItems.push({
+      productId: product.id,
+      productName: loc(product.name, safeLang),
+      brandName: product.brandName,
+      priceKgs: product.priceKgs,
+      quantity: qty,
+    });
+  }
+
+  const mode = deliveryType === 'delivery' ? 'delivery' : 'pickup';
+  if (mode === 'delivery' && !deliveryAddress?.trim()) {
+    return { ok: false, error: 'Укажите адрес доставки по Бишкеку.' };
+  }
+
+  const branch = db.branches.find((b) => b.id === branchId) || db.branches[0];
+  const branchDisplay = `${loc(branch.name, safeLang)} (${formatBranchPublicAddress(branch, safeLang)})`;
+  const branchLabel =
+    mode === 'delivery'
+      ? `${tr(safeLang, {
+          ru: 'Доставка по Бишкеку',
+          kg: 'Бишкек боюнча жеткирүү',
+          en: 'Delivery in Bishkek',
+          ko: '비슈케크 배송',
+        })} — ${branchDisplay}`
+      : branchDisplay;
+
+  const totals = calculateCartTotals(items, db.products, {
+    promoCodeInput: promoCode,
+    promoCodes: db.promoCodes,
+    deliveryType: mode,
+    settings: db.settings,
+  });
+
+  return {
+    ok: true,
+    order: {
+      id: `ord-${crypto.randomUUID().slice(0, 8)}`,
+      orderNumber: `NV-${String(1001 + db.orders.length)}`,
+      customerName: customerName.trim().slice(0, 80),
+      customerPhone: cleanPhone.slice(0, 32),
+      branchId: branch.id,
+      branchLabel,
+      deliveryType: mode,
+      deliveryAddress: deliveryAddress?.trim().slice(0, 200),
+      comment: comment?.trim().slice(0, 300),
+      promoCode: totals.appliedPromo?.code,
+      subtotalKgs: totals.subtotalKgs,
+      discountKgs: totals.discountKgs,
+      deliveryFeeKgs: totals.deliveryFeeKgs,
+      totalKgs: totals.totalKgs,
+      items: orderItems,
+      status: 'new',
+      createdAt: new Date().toISOString(),
+    },
+  };
+}
+
+function reserveStock(db: StoreDatabase, order: Order): void {
+  for (const item of order.items) {
+    const prod = db.products.find((p) => p.id === item.productId);
+    if (prod) prod.stock = Math.max(0, prod.stock - item.quantity);
+  }
+}
+
+function releaseStock(db: StoreDatabase, order: Order): void {
+  for (const item of order.items) {
+    const prod = db.products.find((p) => p.id === item.productId);
+    if (prod) prod.stock += item.quantity;
+  }
+}
+
+/** The order as shown to the buyer (without the cancel token). */
+function publicOrder(order: Order): Order {
+  const { paymentToken: _token, ...rest } = order;
+  return rest;
+}
+
+/** Origin for Stripe's return URLs: the site the buyer is on. */
+function siteOrigin(req: Request): string {
+  const origin = req.get('origin');
+  if (origin && /^https?:\/\/[^/]+$/.test(origin)) return origin;
+  const proto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+  return `${proto}://${req.get('x-forwarded-host') || req.get('host')}`;
+}
+
 export function createApp() {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
@@ -354,134 +504,215 @@ export function createApp() {
     res.status(201).json({ review: newReview });
   });
 
-  // Create order (server validates prices, stock, and totals)
+  // Create order (server validates prices, stock, and totals); paid at pickup / on delivery
   app.post('/api/orders', (req: Request, res: Response) => {
-    const {
-      customerName,
-      customerPhone,
-      branchId,
-      deliveryType,
-      deliveryAddress,
-      comment,
-      promoCode,
-      items,
-      lang,
-    } = req.body as {
-      customerName?: string;
-      customerPhone?: string;
-      branchId?: string;
-      deliveryType?: 'pickup' | 'delivery';
-      deliveryAddress?: string;
-      comment?: string;
-      promoCode?: string;
-      items?: Array<{ productId: string; quantity: number }>;
-      lang?: Language;
-    };
-
-    if (!customerName?.trim() || customerName.trim().length < 2) {
-      res.status(400).json({ error: 'Укажите ваше имя.' });
-      return;
-    }
-    const cleanPhone = (customerPhone || '').replace(/\s+/g, ' ').trim();
-    if (cleanPhone.replace(/\D/g, '').length < 9) {
-      res.status(400).json({ error: 'Укажите корректный номер телефона.' });
-      return;
-    }
-    if (!Array.isArray(items) || items.length === 0) {
-      res.status(400).json({ error: 'Корзина пуста.' });
-      return;
-    }
-
     const db = getDb();
-    const safeLang: Language = isLanguage(lang) ? lang : 'ru';
-    const orderItems: OrderItem[] = [];
-
-    for (const reqItem of items) {
-      const product = db.products.find(
-        (p) => p.id === reqItem.productId && p.isPublished !== false
-      );
-      const qty = Math.floor(Number(reqItem.quantity) || 0);
-      if (!product || qty <= 0) {
-        res.status(400).json({ error: 'Один из товаров в корзине недоступен.' });
-        return;
-      }
-      if (product.stock < qty) {
-        res.status(400).json({
-          error: tr(safeLang, {
-            ru: `Недостаточно товара «${product.name.ru}» в наличии (осталось ${product.stock}).`,
-            kg: `«${product.name.kg}» товары жетишсиз (калганы ${product.stock}).`,
-            en: `Not enough “${loc(product.name, 'en')}” in stock (${product.stock} left).`,
-            ko: `“${loc(product.name, 'ko')}” 재고가 부족합니다 (남은 수량 ${product.stock}).`,
-          }),
-        });
-        return;
-      }
-      orderItems.push({
-        productId: product.id,
-        productName: loc(product.name, safeLang),
-        brandName: product.brandName,
-        priceKgs: product.priceKgs,
-        quantity: qty,
-      });
-    }
-
-    const mode = deliveryType === 'delivery' ? 'delivery' : 'pickup';
-    if (mode === 'delivery' && !deliveryAddress?.trim()) {
-      res.status(400).json({ error: 'Укажите адрес доставки по Бишкеку.' });
+    const prepared = prepareOrder(db, req.body as OrderRequestBody);
+    if (!prepared.ok) {
+      res.status(400).json({ error: prepared.error });
       return;
     }
-
-    const branch = db.branches.find((b) => b.id === branchId) || db.branches[0];
-    const branchDisplay = `${loc(branch.name, safeLang)} (${formatBranchPublicAddress(branch, safeLang)})`;
-    const branchLabel =
-      mode === 'delivery'
-        ? `${tr(safeLang, {
-            ru: 'Доставка по Бишкеку',
-            kg: 'Бишкек боюнча жеткирүү',
-            en: 'Delivery in Bishkek',
-            ko: '비슈케크 배송',
-          })} — ${branchDisplay}`
-        : branchDisplay;
-
-    const totals = calculateCartTotals(items, db.products, {
-      promoCodeInput: promoCode,
-      promoCodes: db.promoCodes,
-      deliveryType: mode,
-      settings: db.settings,
-    });
-
-    // Decrement product stock
-    for (const item of orderItems) {
-      const prod = db.products.find((p) => p.id === item.productId);
-      if (prod) {
-        prod.stock = Math.max(0, prod.stock - item.quantity);
-      }
-    }
-
-    const orderNumber = `NV-${String(1001 + db.orders.length)}`;
-    const newOrder: Order = {
-      id: `ord-${crypto.randomUUID().slice(0, 8)}`,
-      orderNumber,
-      customerName: customerName.trim().slice(0, 80),
-      customerPhone: cleanPhone.slice(0, 32),
-      branchId: branch.id,
-      branchLabel,
-      deliveryType: mode,
-      deliveryAddress: deliveryAddress?.trim().slice(0, 200),
-      comment: comment?.trim().slice(0, 300),
-      promoCode: totals.appliedPromo?.code,
-      subtotalKgs: totals.subtotalKgs,
-      discountKgs: totals.discountKgs,
-      deliveryFeeKgs: totals.deliveryFeeKgs,
-      totalKgs: totals.totalKgs,
-      items: orderItems,
-      status: 'new',
-      createdAt: new Date().toISOString(),
-    };
-
+    const newOrder: Order = { ...prepared.order, paymentMethod: 'cash', paymentStatus: 'unpaid' };
+    reserveStock(db, newOrder);
     db.orders.unshift(newOrder);
     saveDb(db);
     res.status(201).json({ order: newOrder });
+  });
+
+  // ---- Card payments (Stripe Checkout) ----
+  app.get('/api/payments/config', (_req: Request, res: Response) => {
+    res.json({ cardEnabled: isStripeEnabled(), testMode: isStripeTestMode() });
+  });
+
+  // Creates the order (awaiting payment, stock reserved) and a Stripe Checkout session for it.
+  app.post('/api/checkout/stripe', async (req: Request, res: Response) => {
+    if (!isStripeEnabled()) {
+      res.status(503).json({ error: 'Оплата картой пока не подключена.' });
+      return;
+    }
+    const db = getDb();
+    const body = req.body as OrderRequestBody;
+    const prepared = prepareOrder(db, body);
+    if (!prepared.ok) {
+      res.status(400).json({ error: prepared.error });
+      return;
+    }
+    const lang: Language = isLanguage(body.lang) ? body.lang : 'ru';
+    const order: Order = {
+      ...prepared.order,
+      paymentMethod: 'card',
+      paymentStatus: 'pending',
+    };
+    const cancelToken = crypto.randomBytes(16).toString('hex');
+    const origin = siteOrigin(req);
+
+    try {
+      const stripe = getStripe();
+      const toMinor = (kgs: number) => Math.round(kgs * 100);
+      const productLines = order.items.map((item) => ({
+        quantity: item.quantity,
+        price_data: {
+          currency: 'kgs',
+          unit_amount: toMinor(item.priceKgs),
+          product_data: { name: `${item.brandName} — ${item.productName}`.slice(0, 250) },
+        },
+      }));
+      const deliveryLines =
+        order.deliveryFeeKgs > 0
+          ? [
+              {
+                quantity: 1,
+                price_data: {
+                  currency: 'kgs',
+                  unit_amount: toMinor(order.deliveryFeeKgs),
+                  product_data: {
+                    name: tr(lang, {
+                      ru: 'Доставка по Бишкеку',
+                      kg: 'Бишкек боюнча жеткирүү',
+                      en: 'Delivery in Bishkek',
+                      ko: '비슈케크 배송',
+                    }),
+                  },
+                },
+              },
+            ]
+          : [];
+      const itemizedTotal =
+        productLines.reduce((sum, l) => sum + l.price_data.unit_amount * l.quantity, 0) +
+        toMinor(order.deliveryFeeKgs) -
+        toMinor(order.discountKgs);
+
+      let lineItems = [...productLines, ...deliveryLines];
+      let discounts: Array<{ coupon: string }> | undefined;
+      if (itemizedTotal !== toMinor(order.totalKgs)) {
+        // Totals don't add up line by line (rounding): charge the order as one line.
+        lineItems = [
+          {
+            quantity: 1,
+            price_data: {
+              currency: 'kgs',
+              unit_amount: toMinor(order.totalKgs),
+              product_data: { name: `NOVANTÉ #${order.orderNumber}` },
+            },
+          },
+        ];
+      } else if (order.discountKgs > 0) {
+        const coupon = await stripe.coupons.create({
+          amount_off: toMinor(order.discountKgs),
+          currency: 'kgs',
+          duration: 'once',
+          max_redemptions: 1,
+          name: order.promoCode ? `Promo ${order.promoCode}` : 'Discount',
+        });
+        discounts = [{ coupon: coupon.id }];
+      }
+
+      const session = await stripe.checkout.sessions.create({
+        mode: 'payment',
+        line_items: lineItems,
+        discounts,
+        client_reference_id: order.id,
+        metadata: { orderId: order.id, orderNumber: order.orderNumber },
+        payment_intent_data: {
+          description: `NOVANTÉ #${order.orderNumber}`,
+          metadata: { orderId: order.id, orderNumber: order.orderNumber },
+        },
+        locale: lang === 'en' ? 'en' : lang === 'ko' ? 'ko' : 'ru',
+        expires_at: Math.floor(Date.now() / 1000) + 60 * 60, // 1 hour
+        success_url: `${origin}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${origin}/checkout/cancel?order=${encodeURIComponent(order.id)}&token=${cancelToken}`,
+      });
+      if (!session.url) throw new Error('Stripe did not return a payment page URL.');
+
+      order.stripeSessionId = session.id;
+      order.paymentToken = cancelToken;
+      reserveStock(db, order);
+      db.orders.unshift(order);
+      saveDb(db);
+      res.status(201).json({ url: session.url, orderId: order.id });
+    } catch (err) {
+      console.error('Stripe checkout error:', err);
+      res.status(502).json({
+        error: tr(lang, {
+          ru: 'Не удалось открыть страницу оплаты. Попробуйте ещё раз или оформите заказ с оплатой при получении.',
+          kg: 'Төлөм барагын ачуу мүмкүн болбоду. Кайра аракет кылыңыз же алганда төлөңүз.',
+          en: 'Could not open the payment page. Please try again or choose payment on receipt.',
+          ko: '결제 페이지를 열 수 없습니다. 다시 시도하거나 수령 시 결제를 선택해 주세요.',
+        }),
+      });
+    }
+  });
+
+  // Called by /checkout/success: asks Stripe whether the session was paid and records it.
+  app.get('/api/checkout/stripe/session', async (req: Request, res: Response) => {
+    const sessionId = String(req.query.session_id || '');
+    if (!isStripeEnabled() || !/^cs_(test|live)_[A-Za-z0-9]+$/.test(sessionId)) {
+      res.status(400).json({ error: 'Invalid session.' });
+      return;
+    }
+    try {
+      const session = await getStripe().checkout.sessions.retrieve(sessionId);
+      const db = getDb();
+      const order = db.orders.find(
+        (o) => o.id === session.metadata?.orderId && o.stripeSessionId === session.id
+      );
+      if (!order) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      const paid = session.payment_status === 'paid' || session.payment_status === 'no_payment_required';
+      if (paid && order.paymentStatus !== 'paid') {
+        order.paymentStatus = 'paid';
+        order.paidAt = new Date().toISOString();
+        if (order.status === 'new') order.status = 'confirmed';
+        saveDb(db);
+      }
+      res.json({ paid, order: publicOrder(order) });
+    } catch (err) {
+      console.error('Stripe session lookup error:', err);
+      res.status(502).json({ error: 'Could not check the payment.' });
+    }
+  });
+
+  // Called by /checkout/cancel: the buyer left Stripe without paying.
+  // Cancels the order and returns its stock, unless Stripe says it was paid after all.
+  app.post('/api/checkout/stripe/cancel', async (req: Request, res: Response) => {
+    const { orderId, token } = req.body as { orderId?: string; token?: string };
+    const db = getDb();
+    const order = db.orders.find((o) => o.id === orderId);
+    if (
+      !order ||
+      !order.paymentToken ||
+      typeof token !== 'string' ||
+      token.length !== order.paymentToken.length ||
+      !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(order.paymentToken))
+    ) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (order.paymentStatus !== 'pending' || !order.stripeSessionId) {
+      res.json({ order: publicOrder(order) });
+      return;
+    }
+    try {
+      const stripe = getStripe();
+      const session = await stripe.checkout.sessions.retrieve(order.stripeSessionId);
+      if (session.payment_status === 'paid') {
+        order.paymentStatus = 'paid';
+        order.paidAt = new Date().toISOString();
+        if (order.status === 'new') order.status = 'confirmed';
+      } else {
+        if (session.status === 'open') await stripe.checkout.sessions.expire(session.id);
+        order.paymentStatus = 'cancelled';
+        order.status = 'cancelled';
+        releaseStock(db, order);
+      }
+      saveDb(db);
+      res.json({ order: publicOrder(order) });
+    } catch (err) {
+      console.error('Stripe cancel error:', err);
+      res.status(502).json({ error: 'Could not cancel the payment.' });
+    }
   });
 
   // Server-side Google Gemini AI Beauty Assistant

@@ -1,3 +1,7 @@
 # Local database and upload cache: production data lives in Turso.
 data/
 uploads/
+
+# Secrets: environment variables are set in the Vercel dashboard.
+.env*
+!.env.example
