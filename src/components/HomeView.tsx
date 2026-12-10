@@ -9,6 +9,10 @@ import {
 import { t, loc, tr } from '../utils/i18n';
 import { ProductCard } from './ProductCard';
 
+const HERO_IMAGE = '/src/assets/images/hero_novante_banner.webp';
+// The stock photo saved with the default banner; a custom image set in the admin panel still wins.
+const OLD_HERO_IMAGE = '/src/assets/images/hero_novante_editorial_1796293317515.jpg';
+
 export function HomeView() {
   const {
     lang,
@@ -29,7 +33,9 @@ export function HomeView() {
   const heroTitle = loc(activeBanner?.title, lang) || labels.heroTitle;
   const heroSubtitle = loc(activeBanner?.subtitle, lang) || labels.heroSubtitle;
   const heroImage =
-    activeBanner?.imageUrl || '/src/assets/images/hero_novante_editorial_1796293317515.jpg';
+    activeBanner?.imageUrl && activeBanner.imageUrl !== OLD_HERO_IMAGE
+      ? activeBanner.imageUrl
+      : HERO_IMAGE;
 
   const publishedProducts = products.filter((p) => p.isPublished !== false);
   const showcaseProducts = (() => {
@@ -52,11 +58,11 @@ export function HomeView() {
       {/* 1. Editorial Hero Banner */}
       <section className="bg-[#153E38] text-white">
         <div className="mx-auto grid max-w-7xl grid-cols-1 items-stretch lg:grid-cols-12">
-          <div className="flex flex-col justify-center px-4 py-12 sm:px-6 lg:col-span-6 lg:py-16 lg:pr-12 lg:pl-8">
+          <div className="flex flex-col justify-center px-4 py-12 sm:px-6 lg:col-span-5 lg:py-12 lg:pr-10 lg:pl-8">
             <p className="text-xs font-medium tracking-[0.22em] uppercase text-[#D9C7A0]">
               NOVANTÉ Skincare · {labels.brandTagline}
             </p>
-            <h1 className="mt-4 font-editorial text-4xl font-medium leading-[1.08] tracking-tight text-white sm:text-5xl lg:text-6xl">
+            <h1 className="mt-4 font-editorial text-4xl font-medium leading-[1.08] tracking-tight text-white sm:text-5xl">
               {heroTitle}
             </h1>
             <p className="mt-5 max-w-xl text-base leading-relaxed text-[#B7CBB8] sm:text-lg">
@@ -82,14 +88,13 @@ export function HomeView() {
             </div>
           </div>
 
-          <div className="relative min-h-[300px] lg:col-span-6 lg:min-h-[460px]">
+          <div className="relative aspect-video lg:col-span-7 lg:aspect-auto lg:min-h-[460px]">
             <img
               src={heroImage}
               alt={heroTitle}
               referrerPolicy="no-referrer"
-              className="h-full w-full object-cover"
+              className="absolute inset-0 h-full w-full object-cover"
             />
-            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#153E38]/45 via-transparent to-transparent lg:bg-gradient-to-r lg:from-[#153E38]/30 lg:via-transparent" />
           </div>
         </div>
 
