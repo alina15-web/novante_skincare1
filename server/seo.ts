@@ -182,13 +182,25 @@ export function injectMeta(html: string, meta: PageMeta): string {
     .replace(/<meta\s+property="og:type"[\s\S]*?\/>/, `<meta property="og:type" content="${meta.type || 'website'}" />`)
     .replace(/<meta\s+name="twitter:title"[\s\S]*?\/>/, `<meta name="twitter:title" content="${t}" />`)
     .replace(/<meta\s+name="twitter:description"[\s\S]*?\/>/, `<meta name="twitter:description" content="${d}" />`);
+  if (meta.image) {
+    // The page's own picture (e.g. the product photo) replaces the site-wide preview image;
+    // the size/type tags describe the default image only, so they go.
+    const img = attrEsc(meta.image);
+    out = out
+      .replace(/<meta\s+property="og:image:(?:width|height|type)"[^>]*>\s*/g, '')
+      .replace(/<meta\s+property="og:image:alt"[^>]*>/, `<meta property="og:image:alt" content="${t}" />`)
+      .replace(/<meta\s+property="og:image"[^>]*>/, `<meta property="og:image" content="${img}" />`)
+      .replace(/<meta\s+name="twitter:image"[^>]*>/, `<meta name="twitter:image" content="${img}" />`);
+  }
   const extra: string[] = [];
   if (meta.noindex) extra.push(`<meta name="robots" content="${NOINDEX}" />`);
   if (meta.canonical) {
     extra.push(`<link rel="canonical" href="${attrEsc(meta.canonical)}" />`);
     extra.push(`<meta property="og:url" content="${attrEsc(meta.canonical)}" />`);
   }
-  if (meta.image) extra.push(`<meta property="og:image" content="${attrEsc(meta.image)}" />`);
+  if (meta.image && !/<meta\s+property="og:image"/.test(out)) {
+    extra.push(`<meta property="og:image" content="${attrEsc(meta.image)}" />`);
+  }
   if (meta.jsonLd) {
     // "<" is escaped so the JSON can never close the script tag.
     extra.push(`<script type="application/ld+json">${JSON.stringify(meta.jsonLd).replace(/</g, '\\u003c')}</script>`);
@@ -330,7 +342,13 @@ export function registerSeoRoutes(app: Express): void {
         res.status(status);
         res.setHeader(CDN_CACHE, 'max-age=300, stale-while-revalidate=3600');
         if (meta.noindex) res.setHeader('X-Robots-Tag', NOINDEX);
-        res.send(injectMeta(html, meta));
+        // A relative default preview image (build without a known domain) is made absolute here.
+        const origin = publicOrigin(req);
+        const page = html.replace(
+          /(<meta\s+(?:property="og:image"|name="twitter:image")\s+content=")(\/[^"]*)"/g,
+          (_m, head: string, path: string) => `${head}${origin}${path}"`
+        );
+        res.send(injectMeta(page, meta));
       } catch (err) {
         // Never leave a visitor without the page: the plain app shell still works.
         console.error('SEO render failed:', err);

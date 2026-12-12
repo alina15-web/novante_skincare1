@@ -76,3 +76,30 @@ test('meta tags are replaced and escaped in the HTML', () => {
   assert.ok(!html.includes('</script><script>alert'));
   assert.equal((html.match(/<title>/g) || []).length, 1);
 });
+
+test('product photo replaces the default link-preview image', () => {
+  const html = `<head>
+    <title>x</title>
+    <meta name="description" content="x" />
+    <meta property="og:title" content="x" />
+    <meta property="og:description" content="x" />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="https://novante.kg/og-image.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:alt" content="NOVANTÉ" />
+    <meta name="twitter:title" content="x" />
+    <meta name="twitter:description" content="x" />
+    <meta name="twitter:image" content="https://novante.kg/og-image.jpg" />
+  </head>`;
+  const plain = injectMeta(html, { title: 'Каталог', description: 'd' });
+  assert.match(plain, /og:image" content="https:\/\/novante\.kg\/og-image\.jpg"/);
+  assert.match(plain, /og:image:width/);
+
+  const out = injectMeta(html, { title: 'Крем', description: 'd', image: 'https://novante.kg/uploads/a.jpg' });
+  assert.equal(out.match(/property="og:image"/g)?.length, 1);
+  assert.match(out, /og:image" content="https:\/\/novante\.kg\/uploads\/a\.jpg"/);
+  assert.match(out, /twitter:image" content="https:\/\/novante\.kg\/uploads\/a\.jpg"/);
+  assert.doesNotMatch(out, /og:image:(width|height|type)/);
+});

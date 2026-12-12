@@ -9,6 +9,18 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      // Link previews (WhatsApp, Telegram, Facebook) need an absolute image URL in index.html.
+      // SITE_URL wins; on Vercel the production domain is known at build time
+      // (VERCEL_PROJECT_PRODUCTION_URL: the custom domain once one is added, else *.vercel.app).
+      {
+        name: 'site-origin-in-html',
+        transformIndexHtml(html: string): string {
+          const site = process.env.SITE_URL?.trim().replace(/\/+$/, '');
+          const vercel = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+          const origin = site || (vercel ? `https://${vercel}` : '');
+          return html.replaceAll('%SITE_ORIGIN%', origin);
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
