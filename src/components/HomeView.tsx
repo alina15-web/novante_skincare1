@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, Instagram, MapPin, MessageCircle, Sparkles } from 'lucide-react';
+import { ArrowRight, Instagram, MapPin, MessageCircle } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import {
   buildWhatsAppUrl,
@@ -9,9 +9,8 @@ import {
 import { t, loc, tr } from '../utils/i18n';
 import { ProductCard } from './ProductCard';
 
-const HERO_IMAGE = '/src/assets/images/hero_novante_banner.webp';
-// The stock photo saved with the default banner; a custom image set in the admin panel still wins.
-const OLD_HERO_IMAGE = '/src/assets/images/hero_novante_editorial_1796293317515.jpg';
+// 1344×756 (16:9). Brand name and slogan are part of the picture itself.
+const HERO_IMAGE = '/hero-banner.webp';
 
 export function HomeView() {
   const {
@@ -24,18 +23,18 @@ export function HomeView() {
     banners,
     instagramPosts,
     settings,
-    setIsAiOpen,
   } = useStore();
   const labels = t(lang);
   const [showcaseTab, setShowcaseTab] = useState<'popular' | 'new' | 'bestsellers'>('popular');
 
   const activeBanner = banners[0];
-  const heroTitle = loc(activeBanner?.title, lang) || labels.heroTitle;
-  const heroSubtitle = loc(activeBanner?.subtitle, lang) || labels.heroSubtitle;
-  const heroImage =
-    activeBanner?.imageUrl && activeBanner.imageUrl !== OLD_HERO_IMAGE
-      ? activeBanner.imageUrl
-      : HERO_IMAGE;
+  const heroLink = activeBanner?.ctaLink || '/catalog';
+  const heroCta = tr(lang, {
+    ru: 'Перейти в каталог',
+    kg: 'Каталогго өтүү',
+    en: 'Go to catalog',
+    ko: '카탈로그 보기',
+  });
 
   const publishedProducts = products.filter((p) => p.isPublished !== false);
   const showcaseProducts = (() => {
@@ -56,46 +55,47 @@ export function HomeView() {
   return (
     <main>
       {/* 1. Editorial Hero Banner */}
-      <section className="bg-[#153E38] text-white">
-        <div className="mx-auto grid max-w-7xl grid-cols-1 items-stretch lg:grid-cols-12">
-          <div className="flex flex-col justify-center px-4 py-12 sm:px-6 lg:col-span-5 lg:py-12 lg:pr-10 lg:pl-8">
-            <p className="text-xs font-medium tracking-[0.22em] uppercase text-[#D9C7A0]">
-              NOVANTÉ Skincare · {labels.brandTagline}
-            </p>
-            <h1 className="mt-4 font-editorial text-4xl font-medium leading-[1.08] tracking-tight text-white sm:text-5xl">
-              {heroTitle}
-            </h1>
-            <p className="mt-5 max-w-xl text-base leading-relaxed text-[#B7CBB8] sm:text-lg">
-              {heroSubtitle}
-            </p>
-            <div className="mt-8 flex flex-wrap items-center gap-4">
-              <button
-                type="button"
-                onClick={() => navigate(activeBanner?.ctaLink || '/catalog')}
-                className="inline-flex items-center gap-2.5 bg-[#D9C7A0] px-7 py-3.5 text-sm font-semibold text-[#0E2B26] transition-colors hover:bg-[#e5d5b3] whitespace-nowrap"
-              >
-                <span>{loc(activeBanner?.ctaText, lang) || labels.heroCtaCatalog}</span>
-                <ArrowRight className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsAiOpen(true)}
-                className="inline-flex items-center gap-2 border border-white/35 px-6 py-3.5 text-sm font-medium text-white transition-colors hover:border-[#D9C7A0] hover:text-[#D9C7A0] whitespace-nowrap"
-              >
-                <Sparkles className="h-4 w-4 text-[#D9C7A0]" />
-                <span>{labels.heroCtaAi}</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="relative aspect-video lg:col-span-7 lg:aspect-auto lg:min-h-[460px]">
-            <img
-              src={heroImage}
-              alt={heroTitle}
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 h-full w-full object-cover"
-            />
-          </div>
+      <section className="bg-[#2A3F3A] text-white">
+        {/* The banner image already carries the brand name and slogan; the h1 repeats them for
+            search engines and screen readers only. */}
+        <h1 className="sr-only">
+          NOVANTÉ —{' '}
+          {tr(lang, {
+            ru: 'Осознанный уход за вашей кожей. Коллекция оригинальной косметики мировых брендов',
+            kg: 'Териңизге аң-сезимдүү кам көрүү. Дүйнөлүк бренддердин оригиналдуу косметикасы',
+            en: 'Mindful care for your skin. A collection of original cosmetics from world brands',
+            ko: '당신의 피부를 위한 섬세한 케어. 세계 브랜드 정품 화장품 컬렉션',
+          })}
+        </h1>
+        <div className="relative mx-auto aspect-video w-full max-w-[1920px]">
+          <img
+            src={HERO_IMAGE}
+            alt=""
+            width={1344}
+            height={756}
+            fetchPriority="high"
+            className="absolute inset-0 h-full w-full object-cover"
+          />
+          {/* On tablets and desktops the button sits on the image, centred under the slogan. */}
+          <button
+            type="button"
+            onClick={() => navigate(heroLink)}
+            className="absolute top-[69%] left-[25.2%] hidden -translate-x-1/2 items-center gap-2.5 bg-[#E8DCC4] px-6 py-3 text-xs font-semibold uppercase tracking-[0.16em] text-[#0E2B26] shadow-[0_8px_24px_rgba(0,0,0,0.18)] transition-colors hover:bg-[#F3EBDB] md:inline-flex lg:px-8 lg:py-4 lg:text-[13px] xl:top-[70%]"
+          >
+            <span>{heroCta}</span>
+            <ArrowRight className="h-4 w-4" />
+          </button>
+        </div>
+        {/* On phones the image is small, so the button goes under it instead of covering it. */}
+        <div className="px-5 pt-1 pb-6 md:hidden">
+          <button
+            type="button"
+            onClick={() => navigate(heroLink)}
+            className="flex w-full items-center justify-center gap-2.5 bg-[#E8DCC4] px-6 py-3.5 text-xs font-semibold uppercase tracking-[0.16em] text-[#0E2B26] transition-colors hover:bg-[#F3EBDB]"
+          >
+            <span>{heroCta}</span>
+            <ArrowRight className="h-4 w-4" />
+          </button>
         </div>
 
         {/* 4-column Brand Pillars Strip directly under Hero */}
