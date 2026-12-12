@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, CreditCard, MessageCircle, Minus, Plus, Trash2, X } from 'lucide-react';
+import { CheckCircle2, CreditCard, MessageCircle, Minus, Plus, QrCode, Trash2, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import type { Order, PaymentMethod, Product } from '../types/store';
 import {
@@ -45,9 +45,16 @@ export function CartDrawer() {
   const [formError, setFormError] = useState<string | null>(null);
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
-  const [cardPayments, setCardPayments] = useState<{ cardEnabled: boolean; testMode: boolean }>({
+  const [cardPayments, setCardPayments] = useState<{
+    cardEnabled: boolean;
+    testMode: boolean;
+    finikEnabled: boolean;
+    finikTestMode: boolean;
+  }>({
     cardEnabled: false,
     testMode: false,
+    finikEnabled: false,
+    finikTestMode: false,
   });
 
   useEffect(() => {
@@ -55,11 +62,20 @@ export function CartDrawer() {
     let cancelled = false;
     fetch('/api/payments/config')
       .then((r) => (r.ok ? r.json() : null))
-      .then((cfg: { cardEnabled?: boolean; testMode?: boolean } | null) => {
-        if (!cancelled && cfg) {
-          setCardPayments({ cardEnabled: Boolean(cfg.cardEnabled), testMode: Boolean(cfg.testMode) });
+      .then(
+        (
+          cfg: { cardEnabled?: boolean; testMode?: boolean; finikEnabled?: boolean; finikTestMode?: boolean } | null
+        ) => {
+          if (!cancelled && cfg) {
+            setCardPayments({
+              cardEnabled: Boolean(cfg.cardEnabled),
+              testMode: Boolean(cfg.testMode),
+              finikEnabled: Boolean(cfg.finikEnabled),
+              finikTestMode: Boolean(cfg.finikTestMode),
+            });
+          }
         }
-      })
+      )
       .catch(() => undefined);
     return () => {
       cancelled = true;
@@ -202,8 +218,15 @@ export function CartDrawer() {
     try {
       setSubmitting(true);
 
-      if (paymentMethod === 'card' && cardPayments.cardEnabled) {
-        const res = await fetch('/api/checkout/stripe', {
+      const onlineEndpoint =
+        paymentMethod === 'card' && cardPayments.cardEnabled
+          ? '/api/checkout/stripe'
+          : paymentMethod === 'finik' && cardPayments.finikEnabled
+            ? '/api/checkout/finik'
+            : null;
+      if (onlineEndpoint) {
+        // Only product ids and quantities go to the server; it prices the order itself.
+        const res = await fetch(onlineEndpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: orderPayload,
@@ -220,7 +243,7 @@ export function CartDrawer() {
               })
           );
         }
-        // The cart is cleared on the success page, once Stripe confirms the payment.
+        // The cart is cleared on the return page, once the payment is confirmed.
         window.location.assign(data.url);
         return;
       }
@@ -246,6 +269,22 @@ export function CartDrawer() {
   };
 
   const payByCard = paymentMethod === 'card' && cardPayments.cardEnabled;
+  const payByFinik = paymentMethod === 'finik' && cardPayments.finikEnabled;
+  const paymentOptions: Array<[PaymentMethod, string]> = [
+    ['cash', tr(lang, { ru: 'При получении', kg: 'Алганда төлөө', en: 'Pay on receipt', ko: '수령 시 결제' })],
+  ];
+  if (cardPayments.finikEnabled) {
+    paymentOptions.push([
+      'finik',
+      tr(lang, { ru: 'Finik (QR / карта)', kg: 'Finik (QR / карта)', en: 'Finik (QR / card)', ko: 'Finik (QR / 카드)' }),
+    ]);
+  }
+  if (cardPayments.cardEnabled) {
+    paymentOptions.push([
+      'card',
+      tr(lang, { ru: 'Картой онлайн', kg: 'Карта менен онлайн', en: 'Card online', ko: '온라인 카드 결제' }),
+    ]);
+  }
 
   const handleWhatsAppCheckout = () => {
     if (!validateOrderFields()) return;
@@ -549,7 +588,7 @@ export function CartDrawer() {
                   />
                 </div>
 
-                {cardPayments.cardEnabled && (
+                {paymentOptions.length > 1 && (
                   <fieldset>
                     <legend className="block text-xs font-medium text-[#0E2B26]/80">
                       {tr(lang, {
@@ -559,29 +598,8 @@ export function CartDrawer() {
                         ko: '결제 방법',
                       })}
                     </legend>
-                    <div className="mt-1 grid grid-cols-2 gap-2">
-                      {(
-                        [
-                          [
-                            'cash',
-                            tr(lang, {
-                              ru: 'При получении',
-                              kg: 'Алганда төлөө',
-                              en: 'Pay on receipt',
-                              ko: '수령 시 결제',
-                            }),
-                          ],
-                          [
-                            'card',
-                            tr(lang, {
-                              ru: 'Картой онлайн',
-                              kg: 'Карта менен онлайн',
-                              en: 'Card online',
-                              ko: '온라인 카드 결제',
-                            }),
-                          ],
-                        ] as Array<[PaymentMethod, string]>
-                      ).map(([value, label]) => (
+                    <div className={`mt-1 grid gap-2 ${paymentOptions.length > 2 ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2'}`}>
+                      {paymentOptions.map(([value, label]) => (
                         <button
                           key={value}
                           type="button"
@@ -594,6 +612,7 @@ export function CartDrawer() {
                           }`}
                         >
                           {value === 'card' && <CreditCard className="h-3.5 w-3.5 shrink-0" />}
+                          {value === 'finik' && <QrCode className="h-3.5 w-3.5 shrink-0" />}
                           <span>{label}</span>
                         </button>
                       ))}
@@ -615,6 +634,29 @@ export function CartDrawer() {
                                 kg: 'Тест режими: акча чегерилбейт. Карта 4242 4242 4242 4242, каалаган келечек мөөнөт жана CVC.',
                                 en: 'Test mode: no real charge. Card 4242 4242 4242 4242, any future date and CVC.',
                                 ko: '테스트 모드: 실제 결제되지 않습니다. 카드 4242 4242 4242 4242, 임의의 미래 날짜와 CVC.',
+                              })}
+                            </span>
+                          </>
+                        )}
+                      </p>
+                    )}
+                    {paymentMethod === 'finik' && (
+                      <p className="mt-2 text-[11px] leading-relaxed text-[#0E2B26]/70">
+                        {tr(lang, {
+                          ru: 'Откроется страница Finik: оплатите по QR в приложении банка или картой. Сумму считает наш сервер.',
+                          kg: 'Finik барагы ачылат: банк тиркемесинде QR же карта менен төлөңүз. Сумманы биздин сервер эсептейт.',
+                          en: 'A Finik page opens: pay by QR in your banking app or by card. Our server calculates the amount.',
+                          ko: 'Finik 페이지가 열립니다. 은행 앱의 QR 또는 카드로 결제하세요. 금액은 서버에서 계산됩니다.',
+                        })}
+                        {cardPayments.finikTestMode && (
+                          <>
+                            {' '}
+                            <span className="font-semibold text-amber-800">
+                              {tr(lang, {
+                                ru: 'Тестовый режим Finik (beta): деньги не списываются.',
+                                kg: 'Finik тест режими (beta): акча чегерилбейт.',
+                                en: 'Finik test mode (beta): no real charge.',
+                                ko: 'Finik 테스트 모드(beta): 실제 결제되지 않습니다.',
                               })}
                             </span>
                           </>
@@ -682,7 +724,14 @@ export function CartDrawer() {
                       en: 'Pay by card',
                       ko: '카드로 결제',
                     })
-                  : labels.placeOrder}
+                  : payByFinik
+                    ? tr(lang, {
+                        ru: 'Оплатить через Finik',
+                        kg: 'Finik аркылуу төлөө',
+                        en: 'Pay with Finik',
+                        ko: 'Finik으로 결제',
+                      })
+                    : labels.placeOrder}
               </button>
               <button
                 type="button"

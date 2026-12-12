@@ -18,6 +18,13 @@ import {
   type StoreDatabase,
 } from './server/db.js';
 import { getStripe, isStripeEnabled, isStripeTestMode } from './server/stripe.js';
+import {
+  createFinikPayment,
+  finikConfig,
+  finikPublicKey,
+  isFinikEnabled,
+  verifySignature,
+} from './server/finik.js';
 import type {
   Banner,
   Brand,
@@ -62,6 +69,8 @@ const SESSION_SECRET =
     : crypto.randomBytes(32).toString('hex');
 
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
+// An unpaid Finik order is released (stock returned) after this long; a late webhook still marks it paid.
+const FINIK_ORDER_TTL_MS = 1000 * 60 * 60 * 2; // 2 hours
 
 function createAdminToken(): string {
   const payload = JSON.stringify({
@@ -521,7 +530,13 @@ export function createApp() {
 
   // ---- Card payments (Stripe Checkout) ----
   app.get('/api/payments/config', (_req: Request, res: Response) => {
-    res.json({ cardEnabled: isStripeEnabled(), testMode: isStripeTestMode() });
+    const finik = finikConfig();
+    res.json({
+      cardEnabled: isStripeEnabled(),
+      testMode: isStripeTestMode(),
+      finikEnabled: Boolean(finik),
+      finikTestMode: finik?.env === 'beta',
+    });
   });
 
   // Creates the order (awaiting payment, stock reserved) and a Stripe Checkout session for it.
@@ -716,6 +731,185 @@ export function createApp() {
       console.error('Stripe cancel error:', err);
       res.status(502).json({ error: 'Could not cancel the payment.' });
     }
+  });
+
+  // ---- Finik (Kyrgyzstan: QR / cards in KGS) ----
+  // The browser sends only product ids + quantities (prepareOrder ignores anything else):
+  // prices, discount, delivery and the total come from the database on the server.
+  // The order turns "paid" ONLY in the signed webhook below, never from the browser.
+  app.post('/api/checkout/finik', async (req: Request, res: Response) => {
+    const cfg = finikConfig();
+    if (!cfg) {
+      res.status(503).json({ error: 'Оплата через Finik пока не подключена.' });
+      return;
+    }
+    const db = getDb();
+    const body = req.body as OrderRequestBody;
+    const prepared = prepareOrder(db, body);
+    if (!prepared.ok) {
+      res.status(400).json({ error: prepared.error });
+      return;
+    }
+    const lang: Language = isLanguage(body.lang) ? body.lang : 'ru';
+    const order: Order = {
+      ...prepared.order,
+      paymentMethod: 'finik',
+      paymentStatus: 'pending',
+      finikPaymentId: crypto.randomUUID(),
+      paymentToken: crypto.randomBytes(16).toString('hex'),
+    };
+    if (!(order.totalKgs > 0)) {
+      res.status(400).json({ error: 'Сумма заказа должна быть больше 0.' });
+      return;
+    }
+    const origin = siteOrigin(req);
+    order.finikWebhookUrl = `${origin}/api/payment/webhook`;
+
+    try {
+      const paymentUrl = await createFinikPayment(cfg, {
+        paymentId: order.finikPaymentId!,
+        amountKgs: order.totalKgs,
+        description: `NOVANTÉ #${order.orderNumber}`,
+        redirectUrl: `${origin}/checkout/finik?order=${encodeURIComponent(order.id)}&token=${order.paymentToken}`,
+        webhookUrl: order.finikWebhookUrl,
+        lang: lang === 'kg' ? 'ky' : lang === 'en' ? 'en' : 'ru',
+        merchantName: 'NOVANTE Skincare',
+      });
+      reserveStock(db, order);
+      db.orders.unshift(order);
+      saveDb(db);
+      res.status(201).json({ url: paymentUrl, orderId: order.id });
+    } catch (err) {
+      console.error('Finik checkout error:', err instanceof Error ? err.message : err);
+      res.status(502).json({
+        error: tr(lang, {
+          ru: 'Не удалось открыть оплату Finik. Попробуйте ещё раз или выберите оплату при получении.',
+          kg: 'Finik төлөмүн ачуу мүмкүн болбоду. Кайра аракет кылыңыз же алганда төлөңүз.',
+          en: 'Could not open Finik payment. Please try again or choose payment on receipt.',
+          ko: 'Finik 결제를 열 수 없습니다. 다시 시도하거나 수령 시 결제를 선택해 주세요.',
+        }),
+      });
+    }
+  });
+
+  // Finik calls this after a SUCCESSFUL payment (it sends nothing for failed ones).
+  // Order of checks: signature (Finik's public key) → our account → our order → exact amount.
+  app.post('/api/payment/webhook', (req: Request, res: Response) => {
+    const cfg = finikConfig();
+    if (!cfg) {
+      res.status(503).json({ error: 'Finik is not configured.' });
+      return;
+    }
+    const signature = String(req.get('signature') || '');
+    const payload = req.body as {
+      status?: string;
+      amount?: number;
+      transactionId?: string;
+      fields?: { paymentId?: string; amount?: number };
+      data?: { accountId?: string };
+    };
+    if (!signature || !payload || typeof payload !== 'object') {
+      res.status(401).json({ error: 'Missing signature.' });
+      return;
+    }
+
+    const db = getDb();
+    const order = payload.fields?.paymentId
+      ? db.orders.find((o) => o.finikPaymentId && o.finikPaymentId === payload.fields!.paymentId)
+      : undefined;
+
+    // Finik signs the URL it called. Behind Netlify/Vercel the host/path the server sees can
+    // differ from the public one, so also try the exact webhook URL we registered for the order.
+    const headersFor = (host: string) => {
+      const h: Record<string, string> = { host };
+      for (const [name, value] of Object.entries(req.headers)) {
+        if (name.toLowerCase().startsWith('x-api-') && typeof value === 'string') h[name.toLowerCase()] = value;
+      }
+      return h;
+    };
+    const candidates: Array<{ host: string; path: string }> = [];
+    if (order?.finikWebhookUrl) {
+      const u = new URL(order.finikWebhookUrl);
+      candidates.push({ host: u.host, path: u.pathname });
+    }
+    const seenHost = req.get('x-forwarded-host') || req.get('host') || '';
+    candidates.push({ host: seenHost, path: '/api/payment/webhook' });
+
+    const query = Object.keys(req.query).length
+      ? (Object.fromEntries(Object.entries(req.query).map(([k, v]) => [k, String(v)])) as Record<string, string>)
+      : null;
+    const signatureOk = candidates.some(({ host, path }) =>
+      verifySignature(
+        { httpMethod: 'POST', path, headers: headersFor(host), queryStringParameters: query, body: payload },
+        signature,
+        finikPublicKey(cfg.env)
+      )
+    );
+    if (!signatureOk) {
+      console.warn('Finik webhook: invalid signature');
+      res.status(401).json({ error: 'Invalid signature.' });
+      return;
+    }
+
+    // Finik signs webhooks for every merchant with the same key: make sure the money is ours.
+    if (payload.data?.accountId !== cfg.accountId) {
+      console.warn('Finik webhook: foreign accountId');
+      res.status(403).json({ error: 'Wrong account.' });
+      return;
+    }
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (String(payload.status || '').toLowerCase() !== 'succeeded') {
+      res.json({ ok: true, ignored: 'status' });
+      return;
+    }
+    // The amount Finik actually charged must equal OUR total for this order.
+    const paid = Number(payload.amount);
+    if (!Number.isFinite(paid) || Math.abs(paid - order.totalKgs) > 0.005) {
+      console.warn(`Finik webhook: amount mismatch for ${order.orderNumber}`);
+      res.status(400).json({ error: 'Amount mismatch.' });
+      return;
+    }
+
+    // Idempotent: Finik retries deliveries; only the first one changes anything.
+    if (order.paymentStatus !== 'paid') {
+      if (order.paymentStatus === 'cancelled') reserveStock(db, order); // paid after we expired it
+      order.paymentStatus = 'paid';
+      order.paidAt = new Date().toISOString();
+      order.finikTransactionId = payload.transactionId;
+      if (order.status === 'new' || order.status === 'cancelled') order.status = 'confirmed';
+      saveDb(db);
+    }
+    res.json({ ok: true });
+  });
+
+  // Return page polls this. Read-only for the buyer: it never marks anything paid.
+  // An unpaid Finik order older than FINIK_ORDER_TTL_MS is cancelled and its stock released.
+  app.get('/api/checkout/finik/status', (req: Request, res: Response) => {
+    const orderId = String(req.query.order || '');
+    const token = String(req.query.token || '');
+    const db = getDb();
+    const order = db.orders.find((o) => o.id === orderId && o.paymentMethod === 'finik');
+    if (
+      !order?.paymentToken ||
+      token.length !== order.paymentToken.length ||
+      !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(order.paymentToken))
+    ) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (
+      order.paymentStatus === 'pending' &&
+      Date.now() - new Date(order.createdAt).getTime() > FINIK_ORDER_TTL_MS
+    ) {
+      order.paymentStatus = 'cancelled';
+      order.status = 'cancelled';
+      releaseStock(db, order);
+      saveDb(db);
+    }
+    res.json({ order: publicOrder(order) });
   });
 
   // Server-side Google Gemini AI Beauty Assistant

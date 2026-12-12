@@ -143,9 +143,16 @@ export interface Order {
   paidAt?: string;
   /** Server-only secret that lets the buyer's return page cancel an unpaid card order. */
   paymentToken?: string;
+  /** Finik: our PaymentId sent to Finik (echoed back in the webhook as fields.paymentId). */
+  finikPaymentId?: string;
+  /** Finik: transactionId from the webhook that marked the order paid. */
+  finikTransactionId?: string;
+  /** Finik: the exact webhook URL we gave Finik (its host + path are part of the signature). */
+  finikWebhookUrl?: string;
 }
 
-export type PaymentMethod = 'cash' | 'card';
+/** 'card' = Stripe Checkout, 'finik' = Finik QR / card (Kyrgyzstan). */
+export type PaymentMethod = 'cash' | 'card' | 'finik';
 export type PaymentStatus = 'unpaid' | 'pending' | 'paid' | 'cancelled';
 
 export interface SiteSettings {

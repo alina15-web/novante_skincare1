@@ -12,8 +12,13 @@ type State =
   | { kind: 'cancelled'; order?: Order }
   | { kind: 'error'; message: string };
 
-/** Return page for Stripe Checkout: /checkout/success?session_id=… or /checkout/cancel?order=…&token=… */
-export function CheckoutResultView({ outcome }: { outcome: 'success' | 'cancel' }) {
+/**
+ * Return pages:
+ *  - Stripe: /checkout/success?session_id=… or /checkout/cancel?order=…&token=…
+ *  - Finik:  /checkout/finik?order=…&token=… — only reads the status; the order becomes
+ *            "paid" solely through Finik's signed webhook on the server.
+ */
+export function CheckoutResultView({ outcome }: { outcome: 'success' | 'cancel' | 'finik' }) {
   const { lang, clearCart, navigate, setIsCartOpen } = useStore();
   const labels = t(lang);
   const [state, setState] = useState<State>({ kind: 'loading' });
@@ -26,6 +31,28 @@ export function CheckoutResultView({ outcome }: { outcome: 'success' | 'cancel' 
 
     const run = async () => {
       try {
+        if (outcome === 'finik') {
+          // The webhook can arrive a few seconds after the buyer returns: poll for ~2 minutes.
+          const url = `/api/checkout/finik/status?order=${encodeURIComponent(params.get('order') || '')}&token=${encodeURIComponent(params.get('token') || '')}`;
+          for (let attempt = 0; attempt < 40; attempt++) {
+            const res = await fetch(url);
+            const data = (await res.json().catch(() => ({}))) as { order?: Order; error?: string };
+            if (!res.ok || !data.order) throw new Error(data.error || 'Order not found.');
+            const status = data.order.paymentStatus;
+            if (status === 'paid') {
+              clearCart();
+              setState({ kind: 'paid', order: data.order });
+              return;
+            }
+            if (status === 'cancelled') {
+              setState({ kind: 'cancelled', order: data.order });
+              return;
+            }
+            setState({ kind: 'pending', order: data.order });
+            await new Promise((r) => setTimeout(r, 3000));
+          }
+          return;
+        }
         if (outcome === 'success') {
           const sessionId = params.get('session_id') || '';
           const res = await fetch(`/api/checkout/stripe/session?session_id=${encodeURIComponent(sessionId)}`);

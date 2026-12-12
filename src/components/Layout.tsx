@@ -293,6 +293,31 @@ export function Header() {
   );
 }
 
+const LEGAL_LINKS = [
+  {
+    path: '/legal/offer',
+    title: { ru: 'Публичная оферта', kg: 'Коомдук оферта', en: 'Public offer', ko: '공개 청약' },
+  },
+  {
+    path: '/legal/privacy',
+    title: {
+      ru: 'Политика конфиденциальности',
+      kg: 'Купуялык саясаты',
+      en: 'Privacy policy',
+      ko: '개인정보 처리방침',
+    },
+  },
+  {
+    path: '/legal/returns',
+    title: {
+      ru: 'Условия возврата и доставки',
+      kg: 'Кайтаруу жана жеткирүү шарттары',
+      en: 'Returns and delivery',
+      ko: '반품 및 배송 조건',
+    },
+  },
+];
+
 export function Footer() {
   const { lang, navigate, categories, branches, settings } = useStore();
   const labels = t(lang);
@@ -441,6 +466,25 @@ export function Footer() {
             </a>
           </div>
         </div>
+
+        <nav
+          aria-label={tr(lang, { ru: 'Документы', kg: 'Документтер', en: 'Legal', ko: '법적 고지' })}
+          className="mt-6 flex flex-wrap gap-x-6 gap-y-2 text-xs text-white/60"
+        >
+          {LEGAL_LINKS.map(({ path, title }) => (
+            <a
+              key={path}
+              href={path}
+              onClick={(e) => {
+                e.preventDefault();
+                navigate(path);
+              }}
+              className="hover:text-white hover:underline"
+            >
+              {tr(lang, title)}
+            </a>
+          ))}
+        </nav>
       </div>
     </footer>
   );

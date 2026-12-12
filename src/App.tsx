@@ -13,6 +13,7 @@ import {
   SearchModal,
   WhatsAppPreviewModal,
 } from './components/Layout';
+import { LegalView, type LegalPage } from './components/LegalView';
 import { LuxuryView } from './components/LuxuryView';
 import { ProductDetailView } from './components/ProductDetailView';
 import { StoresView } from './components/StoresView';
@@ -55,6 +56,12 @@ function AppShell() {
     }
     if (route === '/checkout/cancel') {
       return <CheckoutResultView outcome="cancel" />;
+    }
+    if (route === '/checkout/finik') {
+      return <CheckoutResultView outcome="finik" />;
+    }
+    if (route === '/legal/offer' || route === '/legal/privacy' || route === '/legal/returns') {
+      return <LegalView page={route.replace('/legal/', '') as LegalPage} />;
     }
     return <HomeView />;
   };

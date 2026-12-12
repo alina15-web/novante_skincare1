@@ -1307,7 +1307,7 @@ export function AdminView() {
                           {ord.customerName} · {ord.customerPhone} · {ord.branchLabel}
                         </p>
                         <p className="mt-1 text-xs font-medium">
-                          {ord.paymentMethod === 'card' ? (
+                          {ord.paymentMethod === 'card' || ord.paymentMethod === 'finik' ? (
                             <span
                               className={
                                 ord.paymentStatus === 'paid'
@@ -1317,7 +1317,7 @@ export function AdminView() {
                                     : 'text-red-700'
                               }
                             >
-                              {'Карта (Stripe): '}
+                              {ord.paymentMethod === 'finik' ? 'Finik: ' : 'Карта (Stripe): '}
                               {ord.paymentStatus === 'paid'
                                 ? isKg
                                   ? 'төлөндү'
