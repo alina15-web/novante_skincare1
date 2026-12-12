@@ -36,7 +36,7 @@ const EMPTY: ImportTotals = {
  * The file is parsed in the browser and sent in chunks of 500 rows, so 15 000+ rows work
  * within serverless request limits; the SKU decides between "update" and "create".
  */
-export function ProductImportPanel({ token, onDone }: { token: string; onDone: () => void | Promise<void> }) {
+export function ProductImportPanel({ onDone }: { onDone: () => void | Promise<void> }) {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [fileName, setFileName] = useState('');
   const [parsed, setParsed] = useState<MappedRows | null>(null);
@@ -48,7 +48,8 @@ export function ProductImportPanel({ token, onDone }: { token: string; onDone: (
   const [exporting, setExporting] = useState<string | null>(null);
   const running = progress !== null && progress.done < progress.total && !fatal;
 
-  const auth = { Authorization: `Bearer ${token}` };
+  // The admin session travels in an HttpOnly cookie, sent automatically.
+  const auth = {};
 
   const downloadTemplate = () => {
     const headers = IMPORT_COLUMNS.map((c) => COLUMN_TITLES_RU[c]);

@@ -284,9 +284,6 @@ export function Header() {
             <button type="button" onClick={() => go('/instagram')} className="py-1.5 text-left text-[#0E2B26]">
               {labels.navInstagram}
             </button>
-            <button type="button" onClick={() => go('/admin')} className="border-t border-[#153E38]/10 pt-3 text-left text-xs text-[#153E38]">
-              {labels.navAdmin}
-            </button>
           </div>
         </div>
       )}
@@ -428,16 +425,6 @@ export function Footer() {
                   <p className="text-xs text-[#B7CBB8]">{loc(branch.hours, lang)}</p>
                 </div>
               ))}
-              <a
-                href="/admin"
-                onClick={(e) => {
-                  e.preventDefault();
-                  navigate('/admin');
-                }}
-                className="inline-block pt-2 text-xs text-white/55 hover:text-[#D9C7A0]"
-              >
-                {labels.navAdmin}
-              </a>
             </div>
           </div>
         </div>
@@ -640,10 +627,10 @@ export function WhatsAppPreviewModal() {
 
         <p className="mt-2 text-xs leading-relaxed text-[#0E2B26]/70">
           {tr(lang, {
-            ru: 'Номер WhatsApp магазина ещё не указан в настройках. Вы можете скопировать готовый текст заказа или задать реальный номер в админ-панели.',
-            kg: 'Дүкөндүн WhatsApp номери админ-панелде көрсөтүлө элек. Текстти көчүрүп алыңыз же админ-панелден номерди кошуңуз.',
-            en: "The store's WhatsApp number isn't set yet. You can copy the ready order text or set the number in the admin panel.",
-            ko: '매장 WhatsApp 번호가 아직 설정되지 않았습니다. 주문 내용을 복사하거나 관리자 페이지에서 번호를 등록해 주세요.',
+            ru: 'WhatsApp магазина сейчас недоступен. Скопируйте готовый текст заказа и отправьте его нам удобным способом.',
+            kg: 'Дүкөндүн WhatsApp азыр жеткиликсиз. Буйрутманын текстин көчүрүп, ыңгайлуу жол менен жөнөтүңүз.',
+            en: "The store's WhatsApp is unavailable right now. Copy the order text and send it to us another way.",
+            ko: '현재 매장 WhatsApp을 이용할 수 없습니다. 주문 내용을 복사해 다른 방법으로 보내 주세요.',
           })}
         </p>
 
@@ -651,7 +638,7 @@ export function WhatsAppPreviewModal() {
           {whatsappFallback.message}
         </pre>
 
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="mt-5 flex flex-wrap items-center gap-3">
           <button
             type="button"
             onClick={() => void handleCopy()}
@@ -663,22 +650,6 @@ export function WhatsAppPreviewModal() {
                 ? tr(lang, { ru: 'Скопировано', kg: 'Көчүрүлдү', en: 'Copied', ko: '복사됨' })
                 : tr(lang, { ru: 'Скопировать текст', kg: 'Текстти көчүрүү', en: 'Copy text', ko: '텍스트 복사' })}
             </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setWhatsappFallback(null);
-              navigate('/admin');
-            }}
-            className="text-xs font-medium text-[#153E38] underline underline-offset-4"
-          >
-            {tr(lang, {
-              ru: 'Указать номер в админ-панели',
-              kg: 'Админ-панелде номер кошуу',
-              en: 'Set the number in the admin panel',
-              ko: '관리자 페이지에서 번호 등록',
-            })}
           </button>
         </div>
       </div>

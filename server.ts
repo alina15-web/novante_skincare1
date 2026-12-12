@@ -9,12 +9,10 @@ import {
   flushWrites,
   getDb,
   getMediaFile,
-  hashPassword,
   hasPendingWrites,
   loadDb,
   saveDb,
   saveMediaFile,
-  verifyPasswordHash,
   getProductClient,
   type StoreDatabase,
 } from './server/db.js';
@@ -38,6 +36,19 @@ import {
   type ImportRow,
 } from './server/productImport.js';
 import { notifyOrder, sendTelegramMessage, telegramConfig } from './server/telegram.js';
+import {
+  clearLoginFailures,
+  clearSessionCookie,
+  clientIp,
+  createSessionToken,
+  adminPassword,
+  isAdminRequest,
+  loginBlockedFor,
+  passwordMatches,
+  recordLoginFailure,
+  requireAdmin,
+  setSessionCookie,
+} from './server/adminAuth.js';
 import { registerSeoRoutes, robotsHeaderMiddleware, setIndexHtmlProvider } from './server/seo.js';
 import { getStripe, isStripeEnabled, isStripeTestMode } from './server/stripe.js';
 import {
@@ -86,70 +97,8 @@ try {
   console.warn('Uploads cache directory unavailable:', err);
 }
 
-// Session signing key: uses process.env.SESSION_SECRET when present, or a secure ephemeral random key.
-const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
-    ? process.env.SESSION_SECRET.trim()
-    : crypto.randomBytes(32).toString('hex');
-
-const TOKEN_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 // An unpaid Finik order is released (stock returned) after this long; a late webhook still marks it paid.
 const FINIK_ORDER_TTL_MS = 1000 * 60 * 60 * 2; // 2 hours
-
-function createAdminToken(): string {
-  const payload = JSON.stringify({
-    role: 'admin',
-    exp: Date.now() + TOKEN_TTL_MS,
-    nonce: crypto.randomBytes(8).toString('hex'),
-  });
-  const encoded = Buffer.from(payload).toString('base64url');
-  const signature = crypto
-    .createHmac('sha256', SESSION_SECRET)
-    .update(encoded)
-    .digest('base64url');
-  return `${encoded}.${signature}`;
-}
-
-function verifyAdminToken(token: string): boolean {
-  const parts = token.split('.');
-  if (parts.length !== 2) return false;
-  const [encoded, signature] = parts;
-  if (!encoded || !signature) return false;
-
-  const expected = crypto
-    .createHmac('sha256', SESSION_SECRET)
-    .update(encoded)
-    .digest('base64url');
-
-  const sigBuf = Buffer.from(signature);
-  const expBuf = Buffer.from(expected);
-  if (sigBuf.length !== expBuf.length) return false;
-  if (!crypto.timingSafeEqual(sigBuf, expBuf)) return false;
-
-  try {
-    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8')) as {
-      role?: string;
-      exp?: number;
-    };
-    return parsed.role === 'admin' && typeof parsed.exp === 'number' && parsed.exp > Date.now();
-  } catch {
-    return false;
-  }
-}
-
-function requireAdmin(req: Request, res: Response, next: NextFunction): void {
-  const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Требуется авторизация администратора.' });
-    return;
-  }
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!verifyAdminToken(token)) {
-    res.status(401).json({ error: 'Сессия администратора недействительна или истекла.' });
-    return;
-  }
-  next();
-}
 
 function sanitizeBranchesForPublic(branches: StoreBranch[]): StoreBranch[] {
   return branches.map((b) => ({
@@ -1210,104 +1159,46 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
     });
   }));
 
-  // Admin auth status
-  app.get('/api/admin/auth-status', (_req: Request, res: Response) => {
-    const db = getDb();
-    const envPass = process.env.ADMIN_PASSWORD?.trim();
-    if (envPass) {
-      res.json({ configured: true, mode: 'env' });
-      return;
-    }
-    res.json({
-      configured: Boolean(db.adminAuth.passwordHash),
-      mode: db.adminAuth.passwordHash ? 'claimed' : 'unclaimed',
-    });
+  // ---- Admin sign-in (password from ADMIN_PASSWORD only; session in an HttpOnly cookie) ----
+  app.get('/api/admin/auth-status', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ configured: adminPassword() !== null, authenticated: isAdminRequest(req) });
   });
 
-  // First-run atomic admin password setup (only when ADMIN_PASSWORD env is unset and no hash claimed yet)
-  app.post('/api/admin/setup', (req: Request, res: Response) => {
-    const envPass = process.env.ADMIN_PASSWORD?.trim();
-    if (envPass) {
-      res.status(403).json({ error: 'Пароль администратора уже задан в настройках сервера.' });
-      return;
-    }
-
-    const db = getDb();
-    if (db.adminAuth.passwordHash) {
-      res.status(409).json({ error: 'Пароль администратора уже настроен. Выполните вход.' });
-      return;
-    }
-
-    const { password } = req.body as { password?: string };
-    if (!password || password.length < 6) {
-      res.status(400).json({ error: 'Пароль должен содержать минимум 6 символов.' });
-      return;
-    }
-
-    db.adminAuth.passwordHash = hashPassword(password);
-    saveDb(db);
-
-    res.json({ token: createAdminToken() });
-  });
-
-  // Admin login
   app.post('/api/admin/login', (req: Request, res: Response) => {
-    const { password } = req.body as { password?: string };
-    if (!password) {
-      res.status(400).json({ error: 'Введите пароль.' });
-      return;
-    }
-
-    const envPass = process.env.ADMIN_PASSWORD?.trim();
-    const db = getDb();
-
-    if (envPass) {
-      const a = Buffer.from(password);
-      const b = Buffer.from(envPass);
-      const valid = a.length === b.length && crypto.timingSafeEqual(a, b);
-      if (!valid) {
-        res.status(401).json({
-          error:
-            'Неверный пароль администратора. Сейчас активен пароль из настройки ADMIN_PASSWORD (Settings → Secrets).',
-        });
-        return;
-      }
-      res.json({ token: createAdminToken() });
-      return;
-    }
-
-    if (!db.adminAuth.passwordHash) {
-      res.status(409).json({ error: 'Пароль ещё не создан. Настройте его на первом экране.' });
-      return;
-    }
-
-    if (!verifyPasswordHash(password, db.adminAuth.passwordHash)) {
-      res.status(401).json({ error: 'Неверный пароль администратора.' });
-      return;
-    }
-
-    res.json({ token: createAdminToken() });
-  });
-
-  // Admin change password (authenticated)
-  app.post('/api/admin/change-password', requireAdmin, (req: Request, res: Response) => {
-    const envPass = process.env.ADMIN_PASSWORD?.trim();
-    if (envPass) {
-      res.status(403).json({
-        error: 'Пароль задан через переменную окружения ADMIN_PASSWORD — измените его в Secrets.',
+    res.setHeader('Cache-Control', 'no-store');
+    if (!adminPassword()) {
+      res.status(503).json({
+        error: 'Вход в админку не настроен: добавьте переменную ADMIN_PASSWORD в настройках хостинга.',
       });
       return;
     }
-
-    const { newPassword } = req.body as { newPassword?: string };
-    if (!newPassword || newPassword.length < 6) {
-      res.status(400).json({ error: 'Новый пароль должен содержать минимум 6 символов.' });
+    const ip = clientIp(req);
+    const wait = loginBlockedFor(ip);
+    if (wait > 0) {
+      res.setHeader('Retry-After', String(wait));
+      res.status(429).json({ error: `Слишком много попыток. Попробуйте через ${Math.ceil(wait / 60)} мин.` });
       return;
     }
+    const { password } = (req.body || {}) as { password?: unknown };
+    if (typeof password !== 'string' || !passwordMatches(password)) {
+      recordLoginFailure(ip);
+      res.status(401).json({ error: 'Неверный пароль.' });
+      return;
+    }
+    clearLoginFailures(ip);
+    const token = createSessionToken();
+    if (!token) {
+      res.status(503).json({ error: 'Вход в админку не настроен.' });
+      return;
+    }
+    setSessionCookie(req, res, token);
+    res.json({ ok: true });
+  });
 
-    const db = getDb();
-    db.adminAuth.passwordHash = hashPassword(newPassword);
-    saveDb(db);
+  app.post('/api/admin/logout', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    clearSessionCookie(req, res);
     res.json({ ok: true });
   });
 

@@ -69,12 +69,9 @@ type AdminTab =
   | 'settings';
 
 export function AdminView() {
-  const { lang, adminToken, setAdminToken, refreshStore } = useStore();
+  const { lang, isAdmin, setIsAdmin, refreshStore } = useStore();
   const isKg = lang === 'kg';
-  const [authStatus, setAuthStatus] = useState<{
-    configured: boolean;
-    mode: 'env' | 'claimed' | 'unclaimed';
-  } | null>(null);
+  const [authStatus, setAuthStatus] = useState<{ configured: boolean; authenticated: boolean } | null>(null);
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
@@ -132,14 +129,13 @@ export function AdminView() {
   const [whatsappInput, setWhatsappInput] = useState('');
   const [deliveryFeeInput, setDeliveryFeeInput] = useState('250');
   const [freeThresholdInput, setFreeThresholdInput] = useState('5000');
-  const [newAdminPassword, setNewAdminPassword] = useState('');
   // Announcement bar (one message per line)
   const [annEnabled, setAnnEnabled] = useState(true);
   const [annText, setAnnText] = useState('');
   const [annSaving, setAnnSaving] = useState(false);
 
   const handleSaveAnnouncement = async () => {
-    if (!adminToken) return;
+    if (!isAdmin) return;
     const items = cleanAnnouncementItems(annText.split('\n'));
     if (annEnabled && items.length === 0) {
       setActionError('Добавьте хотя бы одну строку или выключите бегущую строку.');
@@ -149,7 +145,7 @@ export function AdminView() {
     try {
       const res = await fetch('/api/admin/settings', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ announcementEnabled: annEnabled, announcementItems: items }),
       });
       if (!res.ok) throw new Error('Не удалось сохранить бегущую строку.');
@@ -170,11 +166,14 @@ export function AdminView() {
   };
 
   useEffect(() => {
-    fetch('/api/admin/auth-status')
+    fetch('/api/admin/auth-status', { cache: 'no-store' })
       .then((r) => r.json())
-      .then((d) => setAuthStatus(d))
-      .catch(() => setAuthStatus({ configured: false, mode: 'unclaimed' }));
-  }, []);
+      .then((d: { configured: boolean; authenticated: boolean }) => {
+        setAuthStatus(d);
+        setIsAdmin(Boolean(d.authenticated));
+      })
+      .catch(() => setAuthStatus({ configured: true, authenticated: false }));
+  }, [setIsAdmin]);
 
   // Products: one page at a time (the catalog can hold tens of thousands of items).
   const [productList, setProductList] = useState<ProductPage | null>(null);
@@ -183,7 +182,7 @@ export function AdminView() {
   const [productFilter, setProductFilter] = useState<'all' | 'lowStock' | 'samples'>('all');
 
   const loadProducts = useCallback(async () => {
-    if (!adminToken) return;
+    if (!isAdmin) return;
     const qs = catalogQueryString({
       q: productSearch.trim() || undefined,
       page: productPage,
@@ -192,11 +191,9 @@ export function AdminView() {
       lowStock: productFilter === 'lowStock',
       sample: productFilter === 'samples' ? 'yes' : undefined,
     });
-    const res = await fetch(`/api/admin/products?${qs}`, {
-      headers: { Authorization: `Bearer ${adminToken}` },
-    });
+    const res = await fetch(`/api/admin/products?${qs}`);
     if (res.ok) setProductList((await res.json()) as ProductPage);
-  }, [adminToken, productSearch, productPage, productFilter]);
+  }, [isAdmin, productSearch, productPage, productFilter]);
 
   useEffect(() => {
     const timer = setTimeout(() => void loadProducts(), productSearch ? 300 : 0);
@@ -211,14 +208,12 @@ export function AdminView() {
   loadProductsRef.current = loadProducts;
 
   const loadDashboard = useCallback(async () => {
-    if (!adminToken) return;
+    if (!isAdmin) return;
     void loadProductsRef.current();
     try {
-      const res = await fetch('/api/admin/dashboard', {
-        headers: { Authorization: `Bearer ${adminToken}` },
-      });
+      const res = await fetch('/api/admin/dashboard');
       if (res.status === 401) {
-        setAdminToken(null);
+        setIsAdmin(false);
         return;
       }
       if (!res.ok) throw new Error('Не удалось загрузить панель администратора.');
@@ -233,7 +228,7 @@ export function AdminView() {
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Ошибка загрузки.');
     }
-  }, [adminToken, setAdminToken]);
+  }, [isAdmin, setIsAdmin]);
 
   useEffect(() => {
     void loadDashboard();
@@ -243,40 +238,16 @@ export function AdminView() {
     e.preventDefault();
     setAuthError(null);
     setAuthLoading(true);
-
-    let activeMode = authStatus?.mode;
-    if (!activeMode) {
-      try {
-        const statusRes = await fetch('/api/admin/auth-status');
-        const statusData = (await statusRes.json()) as {
-          configured: boolean;
-          mode: 'env' | 'claimed' | 'unclaimed';
-        };
-        setAuthStatus(statusData);
-        activeMode = statusData.mode;
-      } catch {
-        activeMode = 'login' as unknown as 'claimed';
-      }
-    }
-
-    const endpoint =
-      activeMode === 'unclaimed' ? '/api/admin/setup' : '/api/admin/login';
-
     try {
-      const res = await fetch(endpoint, {
+      const res = await fetch('/api/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password }),
       });
-      const data = (await res.json()) as { token?: string; error?: string };
-      if (!res.ok || !data.token) {
-        throw new Error(data.error || 'Ошибка авторизации.');
-      }
-      if (activeMode === 'unclaimed') {
-        setAuthStatus({ configured: true, mode: 'claimed' });
-      }
-      setAdminToken(data.token);
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Ошибка входа.');
       setPassword('');
+      setIsAdmin(true);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Ошибка входа.');
     } finally {
@@ -284,8 +255,15 @@ export function AdminView() {
     }
   };
 
+  const handleLogout = async () => {
+    await fetch('/api/admin/logout', { method: 'POST' }).catch(() => undefined);
+    setIsAdmin(false);
+    setDashboard(null);
+    setAuthStatus((s) => (s ? { ...s, authenticated: false } : s));
+  };
+
   const handleFileUpload = async (file: File, onUrl: (url: string) => void | Promise<void>) => {
-    if (!adminToken) return;
+    if (!isAdmin) return;
     setUploadingImage(true);
     setActionError(null);
     try {
@@ -301,7 +279,6 @@ export function AdminView() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
         },
         body: JSON.stringify({
           filename: file.name,
@@ -374,7 +351,7 @@ export function AdminView() {
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!adminToken) return;
+    if (!isAdmin) return;
     setActionError(null);
 
     const primaryName = isKg ? prodNameKg.trim() || prodNameRu.trim() : prodNameRu.trim() || prodNameKg.trim();
@@ -414,7 +391,6 @@ export function AdminView() {
         method,
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
         },
         body: JSON.stringify(payload),
       });
@@ -442,13 +418,12 @@ export function AdminView() {
   };
 
   const handleToggleProductPublish = async (p: Product) => {
-    if (!adminToken) return;
+    if (!isAdmin) return;
     const nextPublished = p.isPublished === false;
     const res = await fetch(`/api/admin/products/${p.id}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify({ isPublished: nextPublished, isSample: p.isSample }),
     });
@@ -468,12 +443,11 @@ export function AdminView() {
   };
 
   const handleQuickReplacePhoto = async (p: Product, url: string) => {
-    if (!adminToken) return;
+    if (!isAdmin) return;
     const res = await fetch(`/api/admin/products/${p.id}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify({ imageUrl: url, isSample: false }),
     });
@@ -484,10 +458,9 @@ export function AdminView() {
   };
 
   const handleDeleteProduct = async (id: string) => {
-    if (!adminToken) return;
+    if (!isAdmin) return;
     const res = await fetch(`/api/admin/products/${id}`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${adminToken}` },
     });
     if (res.ok) {
       setConfirmDeleteId(null);
@@ -499,10 +472,9 @@ export function AdminView() {
   };
 
   const handleClearSampleProducts = async () => {
-    if (!adminToken) return;
+    if (!isAdmin) return;
     const res = await fetch('/api/admin/products/clear-samples', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${adminToken}` },
     });
     if (res.ok) {
       setConfirmClearSamples(false);
@@ -513,12 +485,11 @@ export function AdminView() {
   };
 
   const handleOrderStatusChange = async (orderId: string, status: OrderStatus) => {
-    if (!adminToken) return;
+    if (!isAdmin) return;
     const res = await fetch(`/api/admin/orders/${orderId}`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify({ status }),
     });
@@ -529,13 +500,12 @@ export function AdminView() {
   };
 
   const handleSaveBranch = async (branch: StoreBranch, customMsg?: string) => {
-    if (!adminToken) return;
+    if (!isAdmin) return;
     setActionError(null);
     const res = await fetch(`/api/admin/branches/${branch.id}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify(branch),
     });
@@ -550,13 +520,12 @@ export function AdminView() {
   };
 
   const handleCreateBranch = async (payload: Partial<StoreBranch>): Promise<boolean> => {
-    if (!adminToken) return false;
+    if (!isAdmin) return false;
     setActionError(null);
     const res = await fetch('/api/admin/branches', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify(payload),
     });
@@ -572,11 +541,10 @@ export function AdminView() {
   };
 
   const handleDeleteBranch = async (id: string) => {
-    if (!adminToken) return;
+    if (!isAdmin) return;
     setActionError(null);
     const res = await fetch(`/api/admin/branches/${id}`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${adminToken}` },
     });
     const data = (await res.json()) as { ok?: boolean; error?: string };
     if (!res.ok) {
@@ -590,12 +558,11 @@ export function AdminView() {
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!adminToken) return;
+    if (!isAdmin) return;
     const res = await fetch('/api/admin/settings', {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify({
         whatsappNumber: whatsappInput,
@@ -610,68 +577,54 @@ export function AdminView() {
     }
   };
 
-  // Unauthenticated gate
-  if (!adminToken) {
+  // Sign-in screen (also shown while the session check is running)
+  if (!isAdmin) {
     return (
       <main className="mx-auto flex max-w-md flex-col justify-center px-4 py-20">
         <div className="border border-[#153E38]/15 bg-white p-8 shadow-sm">
           <div className="flex items-center gap-2.5 text-[#153E38]">
             <Lock className="h-5 w-5" />
             <h1 className="font-editorial text-3xl font-medium text-[#0E2B26]">
-              {isKg ? 'Админ-панель' : 'Панель администратора'}
+              {isKg ? 'Кирүү' : 'Вход'}
             </h1>
           </div>
 
-          <p className="mt-3 text-sm text-[#0E2B26]/75">
-            {authStatus?.mode === 'unclaimed'
-              ? isKg
-                ? 'Биринчи кирүү: каталогду, сүрөттөрдү жана буйрутмаларды коргоо үчүн администратор сырсөзүн (кеминде 6 белги) түзүңүз.'
-                : 'Первый запуск: создайте пароль администратора (минимум 6 символов) для защиты каталога и заказов.'
-              : isKg
-                ? 'NOVANTÉ товарларын, сүрөттөрүн жана буйрутмаларын башкаруу үчүн сырсөздү киргизиңиз.'
-                : 'Введите пароль администратора для управления товарами, заказами и филиалами NOVANTÉ.'}
-          </p>
-
-          {authStatus?.mode === 'env' && (
-            <div className="mt-4 border border-[#153E38]/20 bg-[#E9EFEA] px-3.5 py-2.5 text-xs leading-relaxed text-[#0E2B26]">
+          {!authStatus ? (
+            <p className="mt-6 text-sm text-[#0E2B26]/60">…</p>
+          ) : !authStatus.configured ? (
+            <p className="mt-4 border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900">
               {isKg
-                ? 'Сырсөз азыр сервердин ADMIN_PASSWORD жөндөөсү (Settings → Secrets) аркылуу берилген. Сырсөздү өзгөртүү же маалымат базасындагы сырсөздү колдонуу үчүн Settings → Secrets бөлүмүнөн ADMIN_PASSWORD маанисин жаңыртыңыз же өчүрүңүз.'
-                : 'Сейчас используется пароль из настройки сервера ADMIN_PASSWORD (Settings → Secrets), который имеет приоритет над базой данных. Чтобы поменять его или использовать пароль из базы данных, обновите или удалите ADMIN_PASSWORD в Settings → Secrets.'}
-            </div>
+                ? 'Кирүү жөндөлгөн эмес: хостингдин жөндөөлөрүнө ADMIN_PASSWORD өзгөрмөсүн кошуңуз.'
+                : 'Вход не настроен: добавьте переменную ADMIN_PASSWORD в настройках хостинга.'}
+            </p>
+          ) : (
+            <form onSubmit={(e) => void handleAuthSubmit(e)} className="mt-6 space-y-4">
+              <div>
+                <label htmlFor="admin-password" className="block text-xs font-medium text-[#0E2B26]/80">
+                  {isKg ? 'Сырсөз' : 'Пароль'}
+                </label>
+                <input
+                  id="admin-password"
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="mt-1 w-full border border-[#153E38]/25 px-3.5 py-2.5 text-sm"
+                />
+              </div>
+
+              {authError && <p className="text-xs font-medium text-red-700">{authError}</p>}
+
+              <button
+                type="submit"
+                disabled={authLoading}
+                className="w-full bg-[#153E38] px-5 py-3 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#10312C] disabled:opacity-50"
+              >
+                {isKg ? 'Кирүү' : 'Войти'}
+              </button>
+            </form>
           )}
-
-          <form onSubmit={(e) => void handleAuthSubmit(e)} className="mt-6 space-y-4">
-            <div>
-              <label className="block text-xs font-medium text-[#0E2B26]/80">
-                {isKg ? 'Администратор сырсөзү' : 'Пароль администратора'}
-              </label>
-              <input
-                type="password"
-                required
-                minLength={authStatus?.mode === 'unclaimed' ? 6 : 1}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="mt-1 w-full border border-[#153E38]/25 px-3.5 py-2.5 text-sm"
-              />
-            </div>
-
-            {authError && <p className="text-xs font-medium text-red-700">{authError}</p>}
-
-            <button
-              type="submit"
-              disabled={authLoading || !authStatus}
-              className="w-full bg-[#153E38] px-5 py-3 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#10312C] disabled:opacity-50"
-            >
-              {authStatus?.mode === 'unclaimed'
-                ? isKg
-                  ? 'Сырсөз түзүп кирүү'
-                  : 'Создать пароль и войти'
-                : isKg
-                  ? 'Кирүү'
-                  : 'Войти'}
-            </button>
-          </form>
         </div>
       </main>
     );
@@ -693,7 +646,7 @@ export function AdminView() {
 
         <button
           type="button"
-          onClick={() => setAdminToken(null)}
+          onClick={() => void handleLogout()}
           className="inline-flex items-center gap-2 border border-[#064B40]/30 px-4 py-2 text-xs font-semibold text-[#064B40] hover:bg-[#F5F6F4]"
         >
           <LogOut className="h-4 w-4" />
@@ -822,7 +775,6 @@ export function AdminView() {
             <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
               <div className="lg:col-span-12">
                 <ProductImportPanel
-                  token={adminToken}
                   onDone={async () => {
                     await loadDashboard();
                     await refreshStore();
@@ -1520,7 +1472,6 @@ export function AdminView() {
                         method: 'POST',
                         headers: {
                           'Content-Type': 'application/json',
-                          Authorization: `Bearer ${adminToken}`,
                         },
                         body: JSON.stringify({ nameRu: newCatRu, nameKg: newCatKg }),
                       });
@@ -1550,7 +1501,6 @@ export function AdminView() {
                         onClick={async () => {
                           await fetch(`/api/admin/categories/${cat.id}`, {
                             method: 'DELETE',
-                            headers: { Authorization: `Bearer ${adminToken}` },
                           });
                           await loadDashboard();
                           await refreshStore();
@@ -1583,7 +1533,6 @@ export function AdminView() {
                         method: 'POST',
                         headers: {
                           'Content-Type': 'application/json',
-                          Authorization: `Bearer ${adminToken}`,
                         },
                         body: JSON.stringify({ name: newBrandName }),
                       });
@@ -1612,7 +1561,6 @@ export function AdminView() {
                         onClick={async () => {
                           await fetch(`/api/admin/brands/${brand.id}`, {
                             method: 'DELETE',
-                            headers: { Authorization: `Bearer ${adminToken}` },
                           });
                           await loadDashboard();
                           await refreshStore();
@@ -1706,7 +1654,6 @@ export function AdminView() {
                       method: 'POST',
                       headers: {
                         'Content-Type': 'application/json',
-                        Authorization: `Bearer ${adminToken}`,
                       },
                       body: JSON.stringify({
                         title: { ru: bannerTitleRu, kg: bannerTitleRu },
@@ -1741,7 +1688,6 @@ export function AdminView() {
                       onClick={async () => {
                         await fetch(`/api/admin/banners/${b.id}`, {
                           method: 'DELETE',
-                          headers: { Authorization: `Bearer ${adminToken}` },
                         });
                         await loadDashboard();
                         await refreshStore();
@@ -1831,7 +1777,6 @@ export function AdminView() {
                         method: 'POST',
                         headers: {
                           'Content-Type': 'application/json',
-                          Authorization: `Bearer ${adminToken}`,
                         },
                         body: JSON.stringify({
                           mediaUrl: igMediaUrl,
@@ -1864,7 +1809,6 @@ export function AdminView() {
                         onClick={async () => {
                           await fetch(`/api/admin/instagram/${post.id}`, {
                             method: 'DELETE',
-                            headers: { Authorization: `Bearer ${adminToken}` },
                           });
                           await loadDashboard();
                           await refreshStore();
@@ -1896,7 +1840,6 @@ export function AdminView() {
                                 method: 'PATCH',
                                 headers: {
                                   'Content-Type': 'application/json',
-                                  Authorization: `Bearer ${adminToken}`,
                                 },
                                 body: JSON.stringify({ approved: !rev.approved }),
                               });
@@ -1917,7 +1860,6 @@ export function AdminView() {
                             onClick={async () => {
                               await fetch(`/api/admin/reviews/${rev.id}`, {
                                 method: 'DELETE',
-                                headers: { Authorization: `Bearer ${adminToken}` },
                               });
                               await loadDashboard();
                               await refreshStore();
@@ -1997,7 +1939,6 @@ export function AdminView() {
                   onClick={async () => {
                     const res = await fetch('/api/admin/telegram/test', {
                       method: 'POST',
-                      headers: { Authorization: `Bearer ${adminToken}` },
                     });
                     const data = (await res.json().catch(() => ({}))) as { error?: string };
                     if (res.ok) notify('Тестовое сообщение отправлено в Telegram.');
@@ -2087,7 +2028,6 @@ export function AdminView() {
                         method: 'POST',
                         headers: {
                           'Content-Type': 'application/json',
-                          Authorization: `Bearer ${adminToken}`,
                         },
                         body: JSON.stringify({
                           code: promoCode,
@@ -2118,7 +2058,6 @@ export function AdminView() {
                         onClick={async () => {
                           await fetch(`/api/admin/promos/${p.code}`, {
                             method: 'DELETE',
-                            headers: { Authorization: `Bearer ${adminToken}` },
                           });
                           await loadDashboard();
                           await refreshStore();
@@ -2133,64 +2072,16 @@ export function AdminView() {
                 </ul>
               </div>
 
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (!adminToken) return;
-                  setActionError(null);
-                  try {
-                    const res = await fetch('/api/admin/change-password', {
-                      method: 'POST',
-                      headers: {
-                        'Content-Type': 'application/json',
-                        Authorization: `Bearer ${adminToken}`,
-                      },
-                      body: JSON.stringify({ newPassword: newAdminPassword }),
-                    });
-                    const data = (await res.json()) as { ok?: boolean; error?: string };
-                    if (!res.ok || !data.ok) {
-                      throw new Error(data.error || 'Не удалось обновить пароль.');
-                    }
-                    setNewAdminPassword('');
-                    notify(
-                      isKg
-                        ? 'Администратор сырсөзү жаңыртылды.'
-                        : 'Пароль администратора обновлён.'
-                    );
-                  } catch (err) {
-                    setActionError(
-                      err instanceof Error ? err.message : 'Ошибка обновления пароля.'
-                    );
-                  }
-                }}
-                className="space-y-4 border border-[#064B40]/15 bg-white p-6 md:col-span-2"
-              >
+              <div className="space-y-2 border border-[#064B40]/15 bg-white p-6 md:col-span-2">
                 <h2 className="font-editorial text-2xl font-medium">
-                  {isKg ? 'Администратор сырсөзүн өзгөртүү' : 'Смена пароля администратора'}
+                  {isKg ? 'Администратор сырсөзү' : 'Пароль администратора'}
                 </h2>
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-                  <div className="flex-1">
-                    <label className="block text-xs font-medium">
-                      {isKg ? 'Жаңы сырсөз (кеминде 6 белги)' : 'Новый пароль (минимум 6 символов)'}
-                    </label>
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      value={newAdminPassword}
-                      onChange={(e) => setNewAdminPassword(e.target.value)}
-                      placeholder="••••••"
-                      className="mt-1 w-full border border-[#064B40]/20 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    className="bg-[#064B40] px-5 py-2.5 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#083D35]"
-                  >
-                    {isKg ? 'Сырсөздү сактоо' : 'Обновить пароль'}
-                  </button>
-                </div>
-              </form>
+                <p className="text-xs leading-relaxed text-[#052F29]/75">
+                  {isKg
+                    ? 'Сырсөз хостингде сакталат: Vercel → Settings → Environment Variables → ADMIN_PASSWORD. Аны өзгөрткөндөн кийин жаңы деплой жасаңыз — бардык ачык сессиялар жабылат.'
+                    : 'Пароль хранится только в настройках хостинга: Vercel → Settings → Environment Variables → ADMIN_PASSWORD. После смены сделайте новый деплой — все открытые сессии администратора закроются.'}
+                </p>
+              </div>
             </div>
           )}
         </div>

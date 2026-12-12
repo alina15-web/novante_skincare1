@@ -4,7 +4,7 @@ import { useStore } from '../context/StoreContext';
 import { t, tr } from '../utils/i18n';
 
 export function InstagramView() {
-  const { lang, instagramPosts, instagramGraphConnected, settings } = useStore();
+  const { lang, instagramPosts, settings } = useStore();
   const labels = t(lang);
 
   return (
@@ -52,25 +52,12 @@ export function InstagramView() {
             </h2>
             <p className="mt-3 text-sm leading-relaxed text-[#0E2B26]/80">
               {tr(lang, {
-                ru: 'Лента отображает только реальные публикации из официального Instagram Graph API (Meta) или добавленные владельцем магазина через админ-панель — без вымышленных постов.',
-                kg: 'Бул бөлүм расмий Instagram Graph API же админ-панель аркылуу кошулган чыныгы жарыяларды гана көрсөтөт.',
-                en: 'This feed shows only real posts from the official Instagram Graph API (Meta) or ones added by the store owner in the admin panel — no made-up posts.',
-                ko: '이 피드에는 공식 Instagram Graph API(Meta)의 실제 게시물이나 매장 관리자가 직접 추가한 게시물만 표시됩니다.',
+                ru: 'Здесь только реальные публикации из нашего официального Instagram — подписывайтесь, чтобы не пропустить новинки и акции.',
+                kg: 'Бул жерде расмий Instagram баракчабыздагы чыныгы жарыялар гана — жаңылыктарды өткөрүп жибербөө үчүн жазылыңыз.',
+                en: 'Only real posts from our official Instagram — follow us so you never miss new arrivals and offers.',
+                ko: '공식 Instagram의 실제 게시물만 보여 드립니다. 팔로우하고 신상품과 혜택 소식을 받아 보세요.',
               })}
             </p>
-            <div className="mt-6 flex flex-wrap items-center gap-4 text-xs text-[#153E38]">
-              <span>
-                Meta Graph API:{' '}
-                {instagramGraphConnected
-                  ? tr(lang, { ru: 'Подключён', kg: 'Туташтырылган', en: 'Connected', ko: '연결됨' })
-                  : tr(lang, {
-                      ru: 'Ожидает токен · активен ручной режим в админ-панели',
-                      kg: 'Кол менен башкаруу режими',
-                      en: 'Awaiting token · manual mode active in the admin panel',
-                      ko: '토큰 대기 중 · 관리자 페이지 수동 모드',
-                    })}
-              </span>
-            </div>
           </div>
 
           <div className="lg:col-span-5 flex justify-end">

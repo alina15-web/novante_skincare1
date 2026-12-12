@@ -60,8 +60,8 @@ interface StoreContextValue {
   setIsAiOpen: (open: boolean) => void;
   isSearchOpen: boolean;
   setIsSearchOpen: (open: boolean) => void;
-  adminToken: string | null;
-  setAdminToken: (token: string | null) => void;
+  isAdmin: boolean;
+  setIsAdmin: (value: boolean) => void;
   gmpQuotaExceeded: boolean;
   whatsappFallback: WhatsAppFallbackState | null;
   setWhatsappFallback: (val: WhatsAppFallbackState | null) => void;
@@ -141,7 +141,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isAiOpen, setIsAiOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
   const [whatsappFallback, setWhatsappFallback] = useState<WhatsAppFallbackState | null>(null);
 
@@ -344,8 +344,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setIsAiOpen,
         isSearchOpen,
         setIsSearchOpen,
-        adminToken,
-        setAdminToken,
+        isAdmin,
+        setIsAdmin,
         gmpQuotaExceeded,
         whatsappFallback,
         setWhatsappFallback,
