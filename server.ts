@@ -18,6 +18,7 @@ import {
 } from './server/db.js';
 import {
   adjustStock,
+  reserveStockAtomic,
   deleteProduct,
   deleteSampleProducts,
   getProduct,
@@ -37,19 +38,22 @@ import {
 } from './server/productImport.js';
 import { notifyOrder, sendTelegramMessage, telegramConfig } from './server/telegram.js';
 import {
-  clearLoginFailures,
+  adminAreaGuard,
   clearSessionCookie,
-  clientIp,
   createSessionToken,
   adminPassword,
   isAdminRequest,
-  loginBlockedFor,
   passwordMatches,
-  recordLoginFailure,
   requireAdmin,
   setSessionCookie,
 } from './server/adminAuth.js';
-import { registerSeoRoutes, robotsHeaderMiddleware, setIndexHtmlProvider } from './server/seo.js';
+import { clientAddress, hit, hitAll, LIMITS, peek, reset as resetLimit } from './server/rateLimit.js';
+import {
+  publicOrigin,
+  registerSeoRoutes,
+  robotsHeaderMiddleware,
+  setIndexHtmlProvider,
+} from './server/seo.js';
 import { getStripe, isStripeEnabled, isStripeTestMode } from './server/stripe.js';
 import {
   createFinikPayment,
@@ -250,32 +254,43 @@ type PreparedOrder = { ok: true; order: Order } | { ok: false; error: string };
 
 /** Validates a checkout request against current prices and stock and builds the order (not saved, stock untouched). */
 async function prepareOrder(db: StoreDatabase, body: OrderRequestBody): Promise<PreparedOrder> {
-  const {
-    customerName,
-    customerPhone,
-    branchId,
-    deliveryType,
-    deliveryAddress,
-    comment,
-    promoCode,
-    items,
-    lang,
-  } = body || {};
+  const { branchId, deliveryType, lang, items: rawItems } = body || {};
+  // Only plain strings are accepted from the browser (no objects/arrays smuggled in).
+  const text = (v: unknown) => (typeof v === 'string' ? v : '');
+  const customerName = text(body?.customerName);
+  const customerPhone = text(body?.customerPhone);
+  const deliveryAddress = text(body?.deliveryAddress);
+  const comment = text(body?.comment);
+  const promoCode = text(body?.promoCode).slice(0, 40);
 
-  if (!customerName?.trim() || customerName.trim().length < 2) {
+  if (customerName.trim().length < 2) {
     return { ok: false, error: 'Укажите ваше имя.' };
   }
-  const cleanPhone = (customerPhone || '').replace(/\s+/g, ' ').trim();
-  if (cleanPhone.replace(/\D/g, '').length < 9) {
+  const cleanPhone = customerPhone.replace(/\s+/g, ' ').trim();
+  const phoneDigits = cleanPhone.replace(/\D/g, '').length;
+  if (phoneDigits < 9 || phoneDigits > 15) {
     return { ok: false, error: 'Укажите корректный номер телефона.' };
   }
-  if (!Array.isArray(items) || items.length === 0) {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
     return { ok: false, error: 'Корзина пуста.' };
   }
 
-  if (items.length > 100) {
+  if (rawItems.length > 100) {
     return { ok: false, error: 'Слишком много позиций в одном заказе.' };
   }
+
+  // The browser sends only product ids and quantities. Lines of the same product are merged,
+  // so splitting one product into several lines cannot get around the stock check.
+  const merged = new Map<string, number>();
+  for (const it of rawItems) {
+    const id = typeof it?.productId === 'string' ? it.productId.slice(0, 100) : '';
+    const qty = Math.floor(Number(it?.quantity));
+    if (!id || !Number.isFinite(qty) || qty <= 0 || qty > 1000) {
+      return { ok: false, error: 'Один из товаров в корзине недоступен.' };
+    }
+    merged.set(id, (merged.get(id) || 0) + qty);
+  }
+  const items = [...merged].map(([productId, quantity]) => ({ productId, quantity }));
 
   const safeLang: Language = isLanguage(lang) ? lang : 'ru';
   const orderItems: OrderItem[] = [];
@@ -312,11 +327,12 @@ async function prepareOrder(db: StoreDatabase, body: OrderRequestBody): Promise<
   }
 
   const mode = deliveryType === 'delivery' ? 'delivery' : 'pickup';
-  if (mode === 'delivery' && !deliveryAddress?.trim()) {
+  if (mode === 'delivery' && !deliveryAddress.trim()) {
     return { ok: false, error: 'Укажите адрес доставки по Бишкеку.' };
   }
 
   const branch = db.branches.find((b) => b.id === branchId) || db.branches[0];
+  if (!branch) return { ok: false, error: 'Магазин временно не принимает заказы.' };
   const branchDisplay = `${loc(branch.name, safeLang)} (${formatBranchPublicAddress(branch, safeLang)})`;
   const branchLabel =
     mode === 'delivery'
@@ -345,8 +361,8 @@ async function prepareOrder(db: StoreDatabase, body: OrderRequestBody): Promise<
       branchId: branch.id,
       branchLabel,
       deliveryType: mode,
-      deliveryAddress: deliveryAddress?.trim().slice(0, 200),
-      comment: comment?.trim().slice(0, 300),
+      deliveryAddress: deliveryAddress.trim().slice(0, 200) || undefined,
+      comment: comment.trim().slice(0, 300) || undefined,
       promoCode: totals.appliedPromo?.code,
       subtotalKgs: totals.subtotalKgs,
       discountKgs: totals.discountKgs,
@@ -359,11 +375,78 @@ async function prepareOrder(db: StoreDatabase, body: OrderRequestBody): Promise<
   };
 }
 
-async function reserveStock(order: Order): Promise<void> {
+/** Takes the order's stock all-or-nothing; false if something sold out in the meantime. */
+async function reserveStock(order: Order): Promise<boolean> {
+  const soldOut = await reserveStockAtomic(
+    await getProductClient(),
+    order.items.map((i) => ({ productId: i.productId, quantity: i.quantity }))
+  );
+  return soldOut === null;
+}
+
+/** Takes stock even if it goes to 0 (an order that has already been paid for). */
+async function forceReserveStock(order: Order): Promise<void> {
   await adjustStock(
     await getProductClient(),
     order.items.map((i) => ({ productId: i.productId, delta: -i.quantity }))
   );
+}
+
+const SOLD_OUT_MESSAGE = {
+  ru: 'Пока вы оформляли заказ, часть товара закончилась. Обновите корзину и попробуйте ещё раз.',
+  kg: 'Буйрутма берип жатканда товардын бир бөлүгү түгөндү. Себетти жаңыртып, кайра аракет кылыңыз.',
+  en: 'Some items sold out while you were checking out. Please refresh your cart and try again.',
+  ko: '주문하는 동안 일부 상품이 품절되었습니다. 장바구니를 새로고침한 후 다시 시도해 주세요.',
+};
+
+const TOO_MANY_ORDERS = {
+  ru: 'Слишком много заказов подряд. Подождите немного или напишите нам в WhatsApp.',
+  kg: 'Буйрутмалар өтө көп. Бир аз күтүңүз же WhatsApp аркылуу жазыңыз.',
+  en: 'Too many orders in a row. Please wait a little or message us on WhatsApp.',
+  ko: '주문이 너무 많습니다. 잠시 후 다시 시도하거나 WhatsApp으로 문의해 주세요.',
+};
+
+/**
+ * Anti-spam for order creation (cash, card and Finik share the counters): per address and
+ * per phone number. Sends 429 and returns false when over the limit.
+ */
+async function orderAllowed(req: Request, res: Response): Promise<boolean> {
+  const body = (req.body || {}) as OrderRequestBody;
+  const ip = clientAddress(req);
+  const phone = String(body.customerPhone || '').replace(/\D/g, '').slice(-12);
+  const wait = await hitAll([
+    { bucket: 'order-ip', key: ip, limit: LIMITS.orderPerIp },
+    { bucket: 'order-ip-day', key: ip, limit: LIMITS.orderPerIpDay },
+    ...(phone.length >= 9 ? [{ bucket: 'order-phone', key: phone, limit: LIMITS.orderPerPhone }] : []),
+  ]);
+  if (wait === 0) return true;
+  const lang: Language = isLanguage(body.lang) ? body.lang : 'ru';
+  res.setHeader('Retry-After', String(wait));
+  res.status(429).json({ error: tr(lang, TOO_MANY_ORDERS) });
+  return false;
+}
+
+/**
+ * Telegram message about a new order. Over the shop-wide limit the chat gets one warning per
+ * window instead of a message per order (the orders are all in /admin).
+ */
+async function notifyNewOrder(order: Order, req: Request): Promise<void> {
+  const limit = LIMITS.telegramNewOrders;
+  if ((await hit('tg-new-order', 'shop', limit)) === 0) {
+    await notifyOrder(order, 'new', publicOrigin(req));
+    return;
+  }
+  // First message over the limit: one warning; after that stay quiet until the window ends.
+  if ((await hit('tg-flood-warning', 'shop', { max: 1, windowMs: limit.windowMs })) === 0) {
+    const cfg = telegramConfig();
+    if (cfg) {
+      await sendTelegramMessage(
+        cfg,
+        `⚠️ Очень много заказов за последние минуты (больше ${limit.max} за ${limit.windowMs / 60000} мин). ` +
+          'Похоже на спам: уведомления приостановлены до конца этого интервала. Все заказы — в админке.'
+      );
+    }
+  }
 }
 
 async function releaseStock(order: Order): Promise<void> {
@@ -371,6 +454,19 @@ async function releaseStock(order: Order): Promise<void> {
     await getProductClient(),
     order.items.map((i) => ({ productId: i.productId, delta: i.quantity }))
   );
+}
+
+/** Basic browser protections for every response (pages and API). */
+function securityHeaders(req: Request, res: Response, next: NextFunction): void {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), payment=(self)');
+  if (req.path.startsWith('/api/')) {
+    // API answers are data, never a page: nothing in them may run in the browser.
+    res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+  }
+  next();
 }
 
 /** Express 4 does not catch rejected promises: route them to the error handler. */
@@ -406,21 +502,34 @@ function publicOrder(order: Order): Order {
   return rest;
 }
 
-/** Origin for Stripe's return URLs: the site the buyer is on. */
+/**
+ * This site's own address, for payment return URLs, the Finik webhook and the admin link in
+ * Telegram. Never taken from the browser's Origin header: a forged Origin could otherwise send
+ * the shop owner a Telegram link to a look-alike site.
+ */
 function siteOrigin(req: Request): string {
-  const origin = req.get('origin');
-  if (origin && /^https?:\/\/[^/]+$/.test(origin)) return origin;
-  const proto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
-  return `${proto}://${req.get('x-forwarded-host') || req.get('host')}`;
+  return publicOrigin(req);
 }
 
 export function createApp() {
   const app = express();
+  app.disable('x-powered-by');
+  app.use(securityHeaders);
   // Only the main .kg domain is indexed; test hosts (*.vercel.app, localhost) get noindex.
   app.use(robotsHeaderMiddleware);
   registerSeoRoutes(app);
-  app.use(express.json({ limit: '25mb' }));
+  // Large request bodies (photo uploads, Excel import) only for a signed-in admin; everyone
+  // else gets a small limit, so nobody can tie the server up with huge posts.
+  const largeJson = express.json({ limit: '25mb' });
+  const smallJson = express.json({ limit: '64kb' });
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const adminUpload = req.path === '/api/upload' || req.path.startsWith('/api/admin/');
+    (adminUpload && isAdminRequest(req) ? largeJson : smallJson)(req, res, next);
+  });
   app.use('/uploads', express.static(UPLOADS_DIR));
+  // Every /api/admin/* route needs the admin session (except sign-in itself), even one that
+  // forgets requireAdmin; the per-route requireAdmin stays as a second check.
+  app.use('/api/admin', adminAreaGuard);
   app.use('/api', databaseMiddleware);
 
   // Persistent database-backed media endpoint (with disk fallback)
@@ -538,8 +647,21 @@ export function createApp() {
       comment?: string;
     };
 
-    if (!productId || !authorName?.trim() || !comment?.trim()) {
+    if (
+      typeof productId !== 'string' ||
+      typeof authorName !== 'string' ||
+      typeof comment !== 'string' ||
+      !productId ||
+      !authorName.trim() ||
+      !comment.trim()
+    ) {
       res.status(400).json({ error: 'Заполните имя, товар и текст отзыва.' });
+      return;
+    }
+    const reviewWait = await hit('review-ip', clientAddress(req), LIMITS.reviewPerIp);
+    if (reviewWait > 0) {
+      res.setHeader('Retry-After', String(reviewWait));
+      res.status(429).json({ error: 'Слишком много отзывов подряд. Попробуйте позже.' });
       return;
     }
 
@@ -574,11 +696,15 @@ export function createApp() {
       res.status(400).json({ error: prepared.error });
       return;
     }
+    if (!(await orderAllowed(req, res))) return;
     const newOrder: Order = { ...prepared.order, paymentMethod: 'cash', paymentStatus: 'unpaid' };
-    await reserveStock(newOrder);
+    if (!(await reserveStock(newOrder))) {
+      res.status(409).json({ error: tr(isLanguage(req.body?.lang) ? req.body.lang : 'ru', SOLD_OUT_MESSAGE) });
+      return;
+    }
     db.orders.unshift(newOrder);
     saveDb(db);
-    await notifyOrder(newOrder, 'new', siteOrigin(req));
+    await notifyNewOrder(newOrder, req);
     res.status(201).json({ order: newOrder });
   }));
 
@@ -606,6 +732,7 @@ export function createApp() {
       res.status(400).json({ error: prepared.error });
       return;
     }
+    if (!(await orderAllowed(req, res))) return;
     const lang: Language = isLanguage(body.lang) ? body.lang : 'ru';
     const order: Order = {
       ...prepared.order,
@@ -615,6 +742,11 @@ export function createApp() {
     const cancelToken = crypto.randomBytes(16).toString('hex');
     const origin = siteOrigin(req);
 
+    // Stock is taken first (all-or-nothing) and given back if Stripe fails.
+    if (!(await reserveStock(order))) {
+      res.status(409).json({ error: tr(lang, SOLD_OUT_MESSAGE) });
+      return;
+    }
     try {
       const stripe = getStripe();
       const toMinor = (kgs: number) => Math.round(kgs * 100);
@@ -695,11 +827,11 @@ export function createApp() {
 
       order.stripeSessionId = session.id;
       order.paymentToken = cancelToken;
-      await reserveStock(order);
       db.orders.unshift(order);
       saveDb(db);
       res.status(201).json({ url: session.url, orderId: order.id });
     } catch (err) {
+      await releaseStock(order).catch((e) => console.error('Stock release failed:', e));
       const stripeErr = err as { type?: string; code?: string; statusCode?: number; message?: string };
       console.error('Stripe checkout error:', stripeErr.type, stripeErr.code, stripeErr.message, err);
       res.status(502).json({
@@ -818,9 +950,15 @@ export function createApp() {
       res.status(400).json({ error: 'Сумма заказа должна быть больше 0.' });
       return;
     }
+    if (!(await orderAllowed(req, res))) return;
     const origin = siteOrigin(req);
     order.finikWebhookUrl = `${origin}/api/payment/webhook`;
 
+    // Stock is taken first (all-or-nothing) and given back if Finik fails.
+    if (!(await reserveStock(order))) {
+      res.status(409).json({ error: tr(lang, SOLD_OUT_MESSAGE) });
+      return;
+    }
     try {
       const paymentUrl = await createFinikPayment(cfg, {
         paymentId: order.finikPaymentId!,
@@ -831,11 +969,11 @@ export function createApp() {
         lang: lang === 'kg' ? 'ky' : lang === 'en' ? 'en' : 'ru',
         merchantName: 'NOVANTE Skincare',
       });
-      await reserveStock(order);
       db.orders.unshift(order);
       saveDb(db);
       res.status(201).json({ url: paymentUrl, orderId: order.id });
     } catch (err) {
+      await releaseStock(order).catch((e) => console.error('Stock release failed:', e));
       console.error('Finik checkout error:', err instanceof Error ? err.message : err);
       res.status(502).json({
         error: tr(lang, {
@@ -931,7 +1069,7 @@ export function createApp() {
 
     // Idempotent: Finik retries deliveries; only the first one changes anything.
     if (order.paymentStatus !== 'paid') {
-      if (order.paymentStatus === 'cancelled') await reserveStock(order); // paid after we expired it
+      if (order.paymentStatus === 'cancelled') await forceReserveStock(order); // paid after we expired it
       order.paymentStatus = 'paid';
       order.paidAt = new Date().toISOString();
       order.finikTransactionId = payload.transactionId;
@@ -978,6 +1116,24 @@ export function createApp() {
 
     if (!Array.isArray(messages) || messages.length === 0) {
       res.status(400).json({ error: 'Сообщение не может быть пустым.' });
+      return;
+    }
+    // Each answer costs money (Gemini): limit per visitor.
+    const aiIp = clientAddress(req);
+    const aiWait = await hitAll([
+      { bucket: 'ai-ip', key: aiIp, limit: LIMITS.aiPerIp },
+      { bucket: 'ai-ip-day', key: aiIp, limit: LIMITS.aiPerIpDay },
+    ]);
+    if (aiWait > 0) {
+      res.setHeader('Retry-After', String(aiWait));
+      res.status(429).json({
+        error: tr(isLanguage(language) ? language : 'ru', {
+          ru: 'Слишком много сообщений подряд. Попробуйте чуть позже или напишите нам в WhatsApp.',
+          kg: 'Билдирүүлөр өтө көп. Бир аздан кийин аракет кылыңыз же WhatsApp аркылуу жазыңыз.',
+          en: 'Too many messages in a row. Please try again a little later or message us on WhatsApp.',
+          ko: '메시지가 너무 많습니다. 잠시 후 다시 시도하거나 WhatsApp으로 문의해 주세요.',
+        }),
+      });
       return;
     }
 
@@ -1165,7 +1321,7 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
     res.json({ configured: adminPassword() !== null, authenticated: isAdminRequest(req) });
   });
 
-  app.post('/api/admin/login', (req: Request, res: Response) => {
+  app.post('/api/admin/login', wrap(async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!adminPassword()) {
       res.status(503).json({
@@ -1173,8 +1329,9 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
       });
       return;
     }
-    const ip = clientIp(req);
-    const wait = loginBlockedFor(ip);
+    // Wrong passwords are counted in the database, so the limit holds on every server instance.
+    const ip = clientAddress(req);
+    const wait = await peek('login-fail', ip, LIMITS.loginFailPerIp);
     if (wait > 0) {
       res.setHeader('Retry-After', String(wait));
       res.status(429).json({ error: `Слишком много попыток. Попробуйте через ${Math.ceil(wait / 60)} мин.` });
@@ -1182,11 +1339,11 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
     }
     const { password } = (req.body || {}) as { password?: unknown };
     if (typeof password !== 'string' || !passwordMatches(password)) {
-      recordLoginFailure(ip);
+      await hit('login-fail', ip, LIMITS.loginFailPerIp);
       res.status(401).json({ error: 'Неверный пароль.' });
       return;
     }
-    clearLoginFailures(ip);
+    await resetLimit('login-fail', ip);
     const token = createSessionToken();
     if (!token) {
       res.status(503).json({ error: 'Вход в админку не настроен.' });
@@ -1194,7 +1351,7 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
     }
     setSessionCookie(req, res, token);
     res.json({ ok: true });
-  });
+  }));
 
   app.post('/api/admin/logout', (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -1882,6 +2039,16 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
 
   // Errors from async routes (see wrap): JSON 500 instead of a hanging request.
   app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    // Request-body problems (too large, broken JSON) are the client's: answer 413/400, not 500.
+    const type = (err as { type?: string })?.type;
+    if (type === 'entity.too.large') {
+      if (!res.headersSent) res.status(413).json({ error: 'Слишком большой запрос.' });
+      return;
+    }
+    if (type === 'entity.parse.failed' || type === 'encoding.unsupported' || type === 'charset.unsupported') {
+      if (!res.headersSent) res.status(400).json({ error: 'Некорректный запрос.' });
+      return;
+    }
     console.error('API error:', err);
     if (!res.headersSent) res.status(500).json({ error: 'Внутренняя ошибка сервера. Попробуйте ещё раз.' });
   });

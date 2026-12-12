@@ -374,6 +374,39 @@ export async function adjustStock(client: Client, changes: Array<{ productId: st
   if (stmts.length) await client.batch(stmts, 'write');
 }
 
+/**
+ * Takes stock for an order all-or-nothing, in one write transaction: each line succeeds only
+ * if that much is still in stock at this moment, so two simultaneous orders can never sell
+ * more than there is. Returns the id of the first product that ran out (nothing is changed
+ * then), or null on success.
+ */
+export async function reserveStockAtomic(
+  client: Client,
+  items: Array<{ productId: string; quantity: number }>
+): Promise<string | null> {
+  const tx = await client.transaction('write');
+  try {
+    for (const item of items) {
+      const qty = Math.trunc(item.quantity);
+      if (qty <= 0) continue;
+      const res = await tx.execute({
+        sql: `UPDATE products SET data_json = json_set(data_json, '$.stock',
+                CAST(coalesce(json_extract(data_json, '$.stock'), 0) AS INTEGER) - ?)
+              WHERE id = ? AND CAST(coalesce(json_extract(data_json, '$.stock'), 0) AS INTEGER) >= ?`,
+        args: [qty, item.productId, qty],
+      });
+      if (res.rowsAffected === 0) {
+        await tx.rollback();
+        return item.productId;
+      }
+    }
+    await tx.commit();
+    return null;
+  } finally {
+    tx.close();
+  }
+}
+
 // ---- Helpers for building products ----
 
 const TRANSLIT: Record<string, string> = {

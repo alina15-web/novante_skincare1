@@ -1,12 +1,16 @@
-// Admin protection on the real Express app (local database, read-only requests only).
+// Admin protection on the real Express app, with a fresh throw-away database file.
 // Run: node --import tsx --test server/adminAuth.test.ts
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { after, before, test } from 'node:test';
 
 const PASSWORD = `test-${crypto.randomBytes(9).toString('hex')}`;
-process.env.TURSO_DATABASE_URL = ' '; // never touch the production database
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novante-auth-'));
+process.env.TURSO_DATABASE_URL = `file:${path.join(dir, 'test.db').split(path.sep).join('/')}`;
 process.env.SERVERLESS_RUNTIME = '1'; // do not start the dev server on port 3000
 process.env.ADMIN_PASSWORD = PASSWORD;
 process.env.SESSION_SECRET = 'unit-test-session-secret-0123456789';
@@ -108,10 +112,10 @@ test('logout clears the cookie', async () => {
 });
 
 test('too many wrong passwords from one address are throttled', async () => {
-  const ip = '10.9.9.9';
+  const ip = `10.9.${crypto.randomInt(250)}.${crypto.randomInt(250)}`;
   for (let i = 0; i < 8; i++) assert.equal((await login('nope', ip)).status, 401);
   assert.equal((await login(PASSWORD, ip)).status, 429);
-  assert.equal((await login(PASSWORD, '10.9.9.10')).status, 200);
+  assert.equal((await login(PASSWORD, `10.8.${crypto.randomInt(250)}.1`)).status, 200);
 });
 
 test('without ADMIN_PASSWORD nobody can sign in', async () => {

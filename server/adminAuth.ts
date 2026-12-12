@@ -125,33 +125,17 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction): v
   next();
 }
 
-// ---- Brute-force protection: per IP, kept in memory of the running instance ----
-const MAX_FAILURES = 8;
-const WINDOW_MS = 15 * 60 * 1000;
-const failures = new Map<string, { count: number; first: number }>();
+/** Paths under /api/admin that work without a session (everything else needs one). */
+export const PUBLIC_ADMIN_PATHS = new Set(['/auth-status', '/login', '/logout']);
 
-export function clientIp(req: Request): string {
-  return String(req.get('x-forwarded-for') || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
-}
-
-/** Seconds to wait before another attempt, or 0 if allowed. */
-export function loginBlockedFor(ip: string, now = Date.now()): number {
-  const f = failures.get(ip);
-  if (!f) return 0;
-  if (now - f.first > WINDOW_MS) {
-    failures.delete(ip);
-    return 0;
+/**
+ * Guard for the whole /api/admin area (mounted on '/api/admin'), on top of requireAdmin on
+ * each route: a route added later without requireAdmin is still closed.
+ */
+export function adminAreaGuard(req: Request, res: Response, next: NextFunction): void {
+  if (PUBLIC_ADMIN_PATHS.has(req.path)) {
+    next();
+    return;
   }
-  return f.count >= MAX_FAILURES ? Math.ceil((f.first + WINDOW_MS - now) / 1000) : 0;
-}
-
-export function recordLoginFailure(ip: string, now = Date.now()): void {
-  const f = failures.get(ip);
-  if (!f || now - f.first > WINDOW_MS) failures.set(ip, { count: 1, first: now });
-  else f.count++;
-  if (failures.size > 5000) failures.clear();
-}
-
-export function clearLoginFailures(ip: string): void {
-  failures.delete(ip);
+  requireAdmin(req, res, next);
 }
