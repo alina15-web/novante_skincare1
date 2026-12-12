@@ -188,6 +188,18 @@ export function formatBranchPublicAddress(branch: StoreBranch, lang: Language = 
   return parts.join(', ');
 }
 
+/**
+ * Short branch label for checkout, orders and Telegram: just where to come, e.g.
+ * «ТЦ «Евразия», 1 этаж, бутик 103» (no "Филиал №1 — …" prefix that repeats it, no city).
+ */
+export function formatBranchShortLabel(branch: StoreBranch, lang: Language = 'ru'): string {
+  const street = loc(branch.streetAddress, lang).trim();
+  const house = branch.houseNumberVerified ? branch.houseNumber.trim() : '';
+  const landmark = loc(branch.mallOrLandmark, lang).trim();
+  const parts = [street, house, landmark && !street.includes(landmark) ? landmark : ''].filter(Boolean);
+  return parts.length ? parts.join(', ') : loc(branch.name, lang);
+}
+
 export function normalizeWhatsAppDigits(rawPhone: string): string {
   return rawPhone.replace(/\D/g, '');
 }

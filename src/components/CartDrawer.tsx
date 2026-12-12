@@ -1,13 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, CreditCard, MessageCircle, Minus, Plus, QrCode, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2, HandCoins, MessageCircle, Minus, Plus, QrCode, Trash2, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import type { Order, PaymentMethod, Product } from '../types/store';
 import {
   buildWhatsAppOrderMessage,
   calculateCartTotals,
-  formatBranchPublicAddress,
+  formatBranchShortLabel,
   formatPriceKgs,
-  OFFICIAL_WHATSAPP_NUMBER,
 } from '../utils/commerce';
 import { t, loc, tr } from '../utils/i18n';
 
@@ -45,14 +44,16 @@ export function CartDrawer() {
   const [formError, setFormError] = useState<string | null>(null);
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  // Once the buyer picks a payment method themselves, loading the config no longer changes it.
+  const paymentChosen = useRef(false);
+  const choosePayment = (method: PaymentMethod) => {
+    paymentChosen.current = true;
+    setPaymentMethod(method);
+  };
   const [cardPayments, setCardPayments] = useState<{
-    cardEnabled: boolean;
-    testMode: boolean;
     finikEnabled: boolean;
     finikTestMode: boolean;
   }>({
-    cardEnabled: false,
-    testMode: false,
     finikEnabled: false,
     finikTestMode: false,
   });
@@ -63,16 +64,12 @@ export function CartDrawer() {
     fetch('/api/payments/config')
       .then((r) => (r.ok ? r.json() : null))
       .then(
-        (
-          cfg: { cardEnabled?: boolean; testMode?: boolean; finikEnabled?: boolean; finikTestMode?: boolean } | null
-        ) => {
+        (cfg: { finikEnabled?: boolean; finikTestMode?: boolean } | null) => {
           if (!cancelled && cfg) {
-            setCardPayments({
-              cardEnabled: Boolean(cfg.cardEnabled),
-              testMode: Boolean(cfg.testMode),
-              finikEnabled: Boolean(cfg.finikEnabled),
-              finikTestMode: Boolean(cfg.finikTestMode),
-            });
+            const finikEnabled = Boolean(cfg.finikEnabled);
+            setCardPayments({ finikEnabled, finikTestMode: Boolean(cfg.finikTestMode) });
+            // QR payment is the default whenever Finik is available.
+            if (!paymentChosen.current) setPaymentMethod(finikEnabled ? 'finik' : 'cash');
           }
         }
       )
@@ -111,9 +108,7 @@ export function CartDrawer() {
   if (!isCartOpen) return null;
 
   const selectedBranch = branches.find((b) => b.id === branchId) || branches[0];
-  const branchLabel = selectedBranch
-    ? `${loc(selectedBranch.name, lang)} (${formatBranchPublicAddress(selectedBranch, lang)})`
-    : '';
+  const payByFinik = paymentMethod === 'finik' && cardPayments.finikEnabled;
 
   const handleApplyPromo = () => {
     const clean = promoInput.trim().toUpperCase();
@@ -127,38 +122,6 @@ export function CartDrawer() {
       setAppliedPromoCode('');
       setPromoFeedback(labels.promoInvalid);
     }
-  };
-
-  const buildOrderWhatsAppText = (orderNumber?: string) => {
-    const lineItems = cart
-      .map((c) => {
-        const p = productMap[c.productId];
-        if (!p) return null;
-        return {
-          name: loc(p.name, lang),
-          brand: p.brandName,
-          quantity: c.quantity,
-          priceKgs: p.priceKgs,
-        };
-      })
-      .filter((x): x is NonNullable<typeof x> => Boolean(x));
-
-    return buildWhatsAppOrderMessage({
-      lang,
-      items: lineItems,
-      subtotalKgs: totals.subtotalKgs,
-      discountKgs: totals.discountKgs,
-      deliveryFeeKgs: totals.deliveryFeeKgs,
-      totalKgs: totals.totalKgs,
-      customerName: customerName.trim() || undefined,
-      customerPhone: customerPhone.trim() || undefined,
-      branchLabel,
-      deliveryType,
-      deliveryAddress: deliveryType === 'delivery' ? deliveryAddress.trim() : undefined,
-      promoCode: totals.appliedPromo?.code,
-      comment: comment.trim() || undefined,
-      orderNumber,
-    });
   };
 
   const validateOrderFields = (): boolean => {
@@ -218,15 +181,9 @@ export function CartDrawer() {
     try {
       setSubmitting(true);
 
-      const onlineEndpoint =
-        paymentMethod === 'card' && cardPayments.cardEnabled
-          ? '/api/checkout/stripe'
-          : paymentMethod === 'finik' && cardPayments.finikEnabled
-            ? '/api/checkout/finik'
-            : null;
-      if (onlineEndpoint) {
+      if (payByFinik) {
         // Only product ids and quantities go to the server; it prices the order itself.
-        const res = await fetch(onlineEndpoint, {
+        const res = await fetch('/api/checkout/finik', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: orderPayload,
@@ -268,27 +225,30 @@ export function CartDrawer() {
     setSubmitting(false);
   };
 
-  const payByCard = paymentMethod === 'card' && cardPayments.cardEnabled;
-  const payByFinik = paymentMethod === 'finik' && cardPayments.finikEnabled;
-  const paymentOptions: Array<[PaymentMethod, string]> = [
-    ['cash', tr(lang, { ru: 'При получении', kg: 'Алганда төлөө', en: 'Pay on receipt', ko: '수령 시 결제' })],
-  ];
+  // Two clear choices: QR via Finik (default, when it is connected) or pay on receipt.
+  const paymentOptions: Array<{ value: PaymentMethod; label: string; hint: string }> = [];
   if (cardPayments.finikEnabled) {
-    paymentOptions.push([
-      'finik',
-      tr(lang, { ru: 'Finik (QR / карта)', kg: 'Finik (QR / карта)', en: 'Finik (QR / card)', ko: 'Finik (QR / 카드)' }),
-    ]);
+    paymentOptions.push({
+      value: 'finik',
+      label: tr(lang, { ru: 'Оплата по QR (Finik)', kg: 'QR менен төлөө (Finik)', en: 'Pay by QR (Finik)', ko: 'QR 결제 (Finik)' }),
+      hint: tr(lang, { ru: 'все банки КР', kg: 'КРдин бардык банктары', en: 'all banks of Kyrgyzstan', ko: '키르기스스탄 모든 은행' }),
+    });
   }
-  if (cardPayments.cardEnabled) {
-    paymentOptions.push([
-      'card',
-      tr(lang, { ru: 'Картой онлайн', kg: 'Карта менен онлайн', en: 'Card online', ko: '온라인 카드 결제' }),
-    ]);
-  }
+  paymentOptions.push({
+    value: 'cash',
+    label: tr(lang, { ru: 'При получении', kg: 'Алганда төлөө', en: 'Pay on receipt', ko: '수령 시 결제' }),
+    hint: tr(lang, { ru: 'наличными или картой', kg: 'накталай же карта менен', en: 'cash or card', ko: '현금 또는 카드' }),
+  });
 
-  const handleWhatsAppCheckout = () => {
-    if (!validateOrderFields()) return;
-    triggerWhatsAppMessage(buildOrderWhatsAppText());
+  const handleWhatsAppHelp = () => {
+    triggerWhatsAppMessage(
+      tr(lang, {
+        ru: 'Здравствуйте! Нужна помощь с оформлением заказа на сайте Novante.',
+        kg: 'Саламатсызбы! Novante сайтында буйрутма берүүгө жардам керек.',
+        en: 'Hello! I need help placing an order on the Novante website.',
+        ko: '안녕하세요! Novante 웹사이트에서 주문하는 데 도움이 필요합니다.',
+      })
+    );
   };
 
   return (
@@ -526,7 +486,7 @@ export function CartDrawer() {
                   >
                     {branches.map((b) => (
                       <option key={b.id} value={b.id}>
-                        {loc(b.name, lang)} — {formatBranchPublicAddress(b, lang)}
+                        {formatBranchShortLabel(b, lang)}
                       </option>
                     ))}
                   </select>
@@ -598,55 +558,44 @@ export function CartDrawer() {
                         ko: '결제 방법',
                       })}
                     </legend>
-                    <div className={`mt-1 grid gap-2 ${paymentOptions.length > 2 ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2'}`}>
-                      {paymentOptions.map(([value, label]) => (
+                    <div className="mt-1 grid grid-cols-2 gap-2">
+                      {paymentOptions.map(({ value, label, hint }) => (
                         <button
                           key={value}
                           type="button"
                           aria-pressed={paymentMethod === value}
-                          onClick={() => setPaymentMethod(value)}
-                          className={`inline-flex items-center justify-center gap-1.5 border px-3 py-2.5 text-xs font-medium ${
+                          onClick={() => choosePayment(value)}
+                          className={`flex items-start gap-2 border px-3 py-2.5 text-left ${
                             paymentMethod === value
                               ? 'border-[#153E38] bg-[#153E38] text-white'
-                              : 'border-[#153E38]/20 text-[#0E2B26]'
+                              : 'border-[#153E38]/20 text-[#0E2B26] hover:border-[#153E38]/50'
                           }`}
                         >
-                          {value === 'card' && <CreditCard className="h-3.5 w-3.5 shrink-0" />}
-                          {value === 'finik' && <QrCode className="h-3.5 w-3.5 shrink-0" />}
-                          <span>{label}</span>
+                          {value === 'finik' ? (
+                            <QrCode className="mt-0.5 h-4 w-4 shrink-0" />
+                          ) : (
+                            <HandCoins className="mt-0.5 h-4 w-4 shrink-0" />
+                          )}
+                          <span className="min-w-0">
+                            <span className="block text-xs font-semibold">{label}</span>
+                            <span
+                              className={`mt-0.5 block text-[11px] ${
+                                paymentMethod === value ? 'text-white/75' : 'text-[#0E2B26]/60'
+                              }`}
+                            >
+                              {hint}
+                            </span>
+                          </span>
                         </button>
                       ))}
                     </div>
-                    {paymentMethod === 'card' && (
-                      <p className="mt-2 text-[11px] leading-relaxed text-[#0E2B26]/70">
-                        {tr(lang, {
-                          ru: 'Оплата проходит на защищённой странице Stripe.',
-                          kg: 'Төлөм Stripe коопсуз барагында жүрөт.',
-                          en: 'Payment happens on a secure Stripe page.',
-                          ko: '결제는 안전한 Stripe 페이지에서 진행됩니다.',
-                        })}
-                        {cardPayments.testMode && (
-                          <>
-                            {' '}
-                            <span className="font-semibold text-amber-800">
-                              {tr(lang, {
-                                ru: 'Тестовый режим: деньги не списываются. Карта 4242 4242 4242 4242, любой будущий срок и CVC.',
-                                kg: 'Тест режими: акча чегерилбейт. Карта 4242 4242 4242 4242, каалаган келечек мөөнөт жана CVC.',
-                                en: 'Test mode: no real charge. Card 4242 4242 4242 4242, any future date and CVC.',
-                                ko: '테스트 모드: 실제 결제되지 않습니다. 카드 4242 4242 4242 4242, 임의의 미래 날짜와 CVC.',
-                              })}
-                            </span>
-                          </>
-                        )}
-                      </p>
-                    )}
                     {paymentMethod === 'finik' && (
                       <p className="mt-2 text-[11px] leading-relaxed text-[#0E2B26]/70">
                         {tr(lang, {
-                          ru: 'Откроется страница Finik: оплатите по QR в приложении банка или картой. Сумму считает наш сервер.',
-                          kg: 'Finik барагы ачылат: банк тиркемесинде QR же карта менен төлөңүз. Сумманы биздин сервер эсептейт.',
-                          en: 'A Finik page opens: pay by QR in your banking app or by card. Our server calculates the amount.',
-                          ko: 'Finik 페이지가 열립니다. 은행 앱의 QR 또는 카드로 결제하세요. 금액은 서버에서 계산됩니다.',
+                          ru: 'Откроется страница Finik с QR-кодом: отсканируйте его в приложении любого банка КР (Мбанк, О!Деньги, Optima, Бакай и др.).',
+                          kg: 'QR-коду бар Finik барагы ачылат: аны КРдин каалаган банкынын тиркемесинде скандаңыз (Мбанк, О!Деньги, Optima, Бакай ж.б.).',
+                          en: 'A Finik page with a QR code opens: scan it in any Kyrgyz banking app (Mbank, O!Dengi, Optima, Bakai, etc.).',
+                          ko: 'QR 코드가 있는 Finik 페이지가 열립니다. 키르기스스탄 은행 앱(Mbank, O!Dengi, Optima, Bakai 등)으로 스캔하세요.',
                         })}
                         {cardPayments.finikTestMode && (
                           <>
@@ -710,40 +659,46 @@ export function CartDrawer() {
               </div>
             </div>
 
-            <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <button
-                type="submit"
-                form="checkout-form"
-                disabled={submitting}
-                className="bg-[#153E38] px-4 py-3 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#10312C] disabled:opacity-50"
-              >
-                {payByCard
-                  ? tr(lang, {
-                      ru: 'Оплатить картой',
-                      kg: 'Карта менен төлөө',
-                      en: 'Pay by card',
-                      ko: '카드로 결제',
-                    })
+            <button
+              type="submit"
+              form="checkout-form"
+              disabled={submitting}
+              className="mt-4 inline-flex w-full items-center justify-center gap-2 bg-[#153E38] px-4 py-3.5 text-sm font-semibold text-white hover:bg-[#10312C] disabled:opacity-50"
+            >
+              {payByFinik && <QrCode className="h-4 w-4 shrink-0" />}
+              <span className="tabular-nums">
+                {submitting
+                  ? tr(lang, { ru: 'Подождите…', kg: 'Күтө туруңуз…', en: 'Please wait…', ko: '잠시만요…' })
                   : payByFinik
-                    ? tr(lang, {
-                        ru: 'Оплатить через Finik',
-                        kg: 'Finik аркылуу төлөө',
-                        en: 'Pay with Finik',
-                        ko: 'Finik으로 결제',
-                      })
-                    : labels.placeOrder}
-              </button>
+                    ? `${tr(lang, {
+                        ru: 'Перейти к оплате QR',
+                        kg: 'QR менен төлөөгө өтүү',
+                        en: 'Go to QR payment',
+                        ko: 'QR 결제로 이동',
+                      })} • ${formatPriceKgs(totals.totalKgs, lang)}`
+                    : tr(lang, {
+                        ru: 'Подтвердить заказ',
+                        kg: 'Буйрутманы ырастоо',
+                        en: 'Confirm order',
+                        ko: '주문 확인',
+                      })}
+              </span>
+            </button>
+            <p className="mt-3 text-center text-[11px] text-[#0E2B26]/65">
+              {tr(lang, { ru: 'Нужна помощь?', kg: 'Жардам керекпи?', en: 'Need help?', ko: '도움이 필요하신가요?' })}{' '}
               <button
                 type="button"
-                onClick={handleWhatsAppCheckout}
-                className="inline-flex items-center justify-center gap-1.5 border border-[#153E38] bg-white px-4 py-3 text-xs font-semibold uppercase tracking-wider text-[#153E38] hover:bg-[#B7CBB8]/25"
+                onClick={handleWhatsAppHelp}
+                className="inline-flex items-center gap-1 font-medium text-[#153E38] underline underline-offset-2 hover:text-[#10312C]"
               >
-                <MessageCircle className="h-4 w-4 shrink-0" />
-                <span>{labels.orderViaWhatsapp}</span>
+                <MessageCircle className="h-3 w-3" />
+                {tr(lang, {
+                  ru: 'Написать в WhatsApp',
+                  kg: 'WhatsApp аркылуу жазуу',
+                  en: 'Message us on WhatsApp',
+                  ko: 'WhatsApp으로 문의',
+                })}
               </button>
-            </div>
-            <p className="mt-2.5 text-center text-[11px] text-[#0E2B26]/65">
-              WhatsApp: {settings.whatsappNumber || OFFICIAL_WHATSAPP_NUMBER}
             </p>
           </div>
         )}

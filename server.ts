@@ -80,6 +80,7 @@ import type {
 import {
   calculateCartTotals,
   formatBranchPublicAddress,
+  formatBranchShortLabel,
   isAllowedBrandOrCategoryName,
 } from './src/utils/commerce.js';
 import { isLanguage, loc, tr } from './src/utils/i18n.js';
@@ -333,7 +334,7 @@ async function prepareOrder(db: StoreDatabase, body: OrderRequestBody): Promise<
 
   const branch = db.branches.find((b) => b.id === branchId) || db.branches[0];
   if (!branch) return { ok: false, error: 'Магазин временно не принимает заказы.' };
-  const branchDisplay = `${loc(branch.name, safeLang)} (${formatBranchPublicAddress(branch, safeLang)})`;
+  const branchDisplay = formatBranchShortLabel(branch, safeLang);
   const branchLabel =
     mode === 'delivery'
       ? `${tr(safeLang, {

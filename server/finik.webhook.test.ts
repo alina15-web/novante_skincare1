@@ -84,10 +84,15 @@ function finikWebhook(order: { id: string; finikPaymentId: string }, amount: num
 async function checkout(p: { id: string }, extra: Record<string, unknown> = {}) {
   const res = await json('/api/checkout/finik', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', origin: base },
+    // A fresh address and phone per checkout, so the anti-spam order limit never applies here.
+    headers: {
+      'content-type': 'application/json',
+      origin: base,
+      'x-forwarded-for': `10.66.${crypto.randomInt(250)}.${crypto.randomInt(250)}`,
+    },
     body: JSON.stringify({
       customerName: 'Test Buyer',
-      customerPhone: '+996 700 000 000',
+      customerPhone: `+996 700 ${crypto.randomInt(100000, 999999)}`,
       branchId: 'branch-1',
       deliveryType: 'pickup',
       items: [{ productId: p.id, quantity: 2 }],
