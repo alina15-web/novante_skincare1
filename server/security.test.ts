@@ -30,7 +30,7 @@ before(async () => {
   globalThis.fetch = (async (input: any, init?: any) => {
     if (String(input).startsWith('https://api.telegram.org/')) {
       telegramTexts.push(JSON.parse(init.body).text);
-      return new Response('{"ok":true}', { status: 200 });
+      return new Response(JSON.stringify({ ok: true, result: { message_id: telegramTexts.length } }), { status: 200 });
     }
     return realFetch(input, init);
   }) as typeof fetch;
@@ -215,7 +215,7 @@ test('one phone number can place at most 3 orders an hour', async () => {
   assert.deepEqual(statuses, [201, 201, 201, 429]);
 });
 
-test('the Telegram link always points to this site, whatever Origin the browser sends', async () => {
+test('the Telegram message carries no site link a forged Origin could change', async () => {
   const id = await makeProduct(5, 100);
   telegramTexts.length = 0;
   const res = await call('/api/orders', {
@@ -225,9 +225,11 @@ test('the Telegram link always points to this site, whatever Origin the browser 
   });
   assert.equal(res.status, 201);
   const text = telegramTexts.join('\n');
-  assert.ok(text.includes('Новый заказ'), text);
+  assert.ok(text.includes('НОВЫЙ ЗАКАЗ'), text);
   assert.ok(!text.includes('evil.example'), text);
-  assert.ok(text.includes('href="http://127.0.0.1:'), text);
+  // The only link is the buyer's WhatsApp, built from the digits of the phone number.
+  const links = [...text.matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(links.length > 0 && links.every((l) => /^https:\/\/wa\.me\/\d+$/.test(l)), links.join(' '));
 });
 
 test('reviews are limited per address', async () => {

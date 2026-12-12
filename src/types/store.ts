@@ -149,6 +149,8 @@ export interface Order {
   finikTransactionId?: string;
   /** Finik: the exact webhook URL we gave Finik (its host + path are part of the signature). */
   finikWebhookUrl?: string;
+  /** Server-only: Telegram message id of the order card in each managers' chat (for replies). */
+  telegramMessageIds?: Record<string, number>;
 }
 
 /** 'card' = Stripe Checkout, 'finik' = Finik QR / card (Kyrgyzstan). */

@@ -428,13 +428,14 @@ async function orderAllowed(req: Request, res: Response): Promise<boolean> {
 }
 
 /**
- * Telegram message about a new order. Over the shop-wide limit the chat gets one warning per
- * window instead of a message per order (the orders are all in /admin).
+ * Telegram card for a new order (its message ids are stored on the order, so save the order
+ * afterwards). Over the shop-wide limit the chat gets one warning per window instead of a
+ * message per order (the orders are all in /admin).
  */
-async function notifyNewOrder(order: Order, req: Request): Promise<void> {
+async function notifyNewOrder(order: Order): Promise<void> {
   const limit = LIMITS.telegramNewOrders;
   if ((await hit('tg-new-order', 'shop', limit)) === 0) {
-    await notifyOrder(order, 'new', publicOrigin(req));
+    await notifyOrder(order, 'new');
     return;
   }
   // First message over the limit: one warning; after that stay quiet until the window ends.
@@ -499,7 +500,7 @@ function productQueryFrom(q: Request['query']): ProductQuery {
 
 /** The order as shown to the buyer (without the cancel token). */
 function publicOrder(order: Order): Order {
-  const { paymentToken: _token, ...rest } = order;
+  const { paymentToken: _token, telegramMessageIds: _tg, ...rest } = order;
   return rest;
 }
 
@@ -705,7 +706,8 @@ export function createApp() {
     }
     db.orders.unshift(newOrder);
     saveDb(db);
-    await notifyNewOrder(newOrder, req);
+    await notifyNewOrder(newOrder);
+    saveDb(db); // keeps the Telegram message ids for the «оплачен» reply
     res.status(201).json({ order: newOrder });
   }));
 
@@ -830,6 +832,8 @@ export function createApp() {
       order.paymentToken = cancelToken;
       db.orders.unshift(order);
       saveDb(db);
+      await notifyNewOrder(order); // «Ожидает оплаты»; a short reply follows once it is paid
+      saveDb(db);
       res.status(201).json({ url: session.url, orderId: order.id });
     } catch (err) {
       await releaseStock(order).catch((e) => console.error('Stock release failed:', e));
@@ -871,7 +875,8 @@ export function createApp() {
         order.paidAt = new Date().toISOString();
         if (order.status === 'new') order.status = 'confirmed';
         saveDb(db);
-        await notifyOrder(order, 'paid', siteOrigin(req));
+        await notifyOrder(order, 'paid');
+        saveDb(db);
       }
       res.json({ paid, order: publicOrder(order) });
     } catch (err) {
@@ -907,7 +912,7 @@ export function createApp() {
         order.paymentStatus = 'paid';
         order.paidAt = new Date().toISOString();
         if (order.status === 'new') order.status = 'confirmed';
-        await notifyOrder(order, 'paid', siteOrigin(req));
+        await notifyOrder(order, 'paid');
       } else {
         if (session.status === 'open') await stripe.checkout.sessions.expire(session.id);
         order.paymentStatus = 'cancelled';
@@ -971,6 +976,8 @@ export function createApp() {
         merchantName: 'NOVANTE Skincare',
       });
       db.orders.unshift(order);
+      saveDb(db);
+      await notifyNewOrder(order); // «Ожидает оплаты»; a short reply follows once it is paid
       saveDb(db);
       res.status(201).json({ url: paymentUrl, orderId: order.id });
     } catch (err) {
@@ -1076,7 +1083,8 @@ export function createApp() {
       order.finikTransactionId = payload.transactionId;
       if (order.status === 'new' || order.status === 'cancelled') order.status = 'confirmed';
       saveDb(db);
-      await notifyOrder(order, 'paid', siteOrigin(req));
+      await notifyOrder(order, 'paid');
+      saveDb(db);
     }
     res.json({ ok: true });
   }));
@@ -1406,11 +1414,11 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
       });
       return;
     }
-    const ok = await sendTelegramMessage(
+    const sent = await sendTelegramMessage(
       cfg,
       '🔔 <b>NOVANTÉ</b>: тестовое сообщение. Уведомления о новых заказах будут приходить сюда.'
     );
-    if (!ok) {
+    if (Object.keys(sent).length < cfg.chatIds.length) {
       res.status(502).json({
         error:
           'Telegram не принял сообщение. Проверьте токен и chat id, и что вы написали боту /start (для группы — что бот добавлен в неё).',

@@ -16,6 +16,9 @@ process.env.FINIK_ACCOUNT_ID = 'acc-novante-test';
 process.env.FINIK_PRIVATE_KEY = pem(merchantKeys.privateKey, 'pkcs8');
 process.env.FINIK_PUBLIC_KEY = pem(finikKeys.publicKey, 'spki');
 process.env.FINIK_ENV = 'beta';
+// Telegram goes to the stand-in below, never to the real bot.
+process.env.TELEGRAM_BOT_TOKEN = '123456:test-token-for-unit-tests-only';
+process.env.TELEGRAM_CHAT_ID = '42';
 
 const { createApp } = await import('../server.js');
 const { signRequest } = await import('./finik.js');
@@ -23,6 +26,7 @@ const { signRequest } = await import('./finik.js');
 let base = '';
 let server: import('node:http').Server;
 let sentToFinik: { headers: Record<string, string>; body: any } | null = null;
+const telegram: any[] = [];
 const realFetch = globalThis.fetch;
 
 before(async () => {
@@ -32,6 +36,10 @@ before(async () => {
     if (url.startsWith('https://beta.api.acquiring.averspay.kg/')) {
       sentToFinik = { headers: init.headers, body: JSON.parse(init.body) };
       return new Response(null, { status: 302, headers: { location: 'https://qr.finik/test-page' } });
+    }
+    if (url.startsWith('https://api.telegram.org/')) {
+      telegram.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 9000 + telegram.length } }), { status: 200 });
     }
     return realFetch(input, init);
   }) as typeof fetch;
@@ -126,8 +134,13 @@ test('server prices the order and signs the Finik request; client prices are ign
 
 test('webhook: bad signature, foreign account and wrong amount are rejected; valid one marks paid once', async () => {
   const p = await product();
+  telegram.length = 0;
   const { orderId } = await checkout(p);
   const order = await orderFromDb(orderId);
+  // The managers get the order card right away, marked as waiting for payment.
+  assert.equal(telegram.length, 1);
+  assert.match(telegram[0].text, /НОВЫЙ ЗАКАЗ #[\s\S]*Оплата по QR \(Finik\) — <b>Ожидает оплаты<\/b>/);
+  const cardId = 9001; // the stand-in's message id for the first message
   const post = (wh: ReturnType<typeof finikWebhook>, tamper?: (b: any) => void) => {
     const body = JSON.parse(JSON.stringify(wh.body));
     tamper?.(body);
@@ -147,7 +160,13 @@ test('webhook: bad signature, foreign account and wrong amount are rejected; val
   assert.equal(paid.status, 'confirmed');
   assert.equal(paid.finikTransactionId, good.body.transactionId);
 
+  // …and a short «paid» reply to that card, once.
+  assert.equal(telegram.length, 2);
+  assert.match(telegram[1].text, /^✅ <b>Заказ #NV-\d+ успешно оплачен через Finik!<\/b>/);
+  assert.equal(telegram[1].reply_parameters.message_id, cardId);
+
   assert.equal((await post(good)).status, 200, 'retry is accepted');
+  assert.equal(telegram.length, 2, 'no second paid message on a retry');
   assert.equal((await orderFromDb(orderId)).paidAt, paid.paidAt, 'retry changes nothing');
 });
 
