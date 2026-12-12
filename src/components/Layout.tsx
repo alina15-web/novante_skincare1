@@ -66,7 +66,7 @@ export function Header() {
         {/* Zone 2: Concise single-line navigation links */}
         <nav
           aria-label={tr(lang, { ru: "Основная навигация", kg: "Негизги навигация", en: "Main navigation", ko: "주 메뉴" })}
-          className="hidden lg:flex items-center gap-7 text-sm font-medium text-[#0E2B26]/80"
+          className="hidden xl:flex items-center gap-7 text-sm font-medium text-[#0E2B26]/80"
         >
           <a
             href="/"
@@ -249,7 +249,7 @@ export function Header() {
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
             aria-label={tr(lang, { ru: "Открыть меню", kg: "Менюну ачуу", en: "Open menu", ko: "메뉴 열기" })}
-            className="flex h-9 w-9 items-center justify-center text-[#0E2B26] sm:h-10 sm:w-10 lg:hidden"
+            className="flex h-9 w-9 items-center justify-center text-[#0E2B26] sm:h-10 sm:w-10 xl:hidden"
           >
             {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
           </button>
@@ -258,7 +258,7 @@ export function Header() {
 
       {/* Mobile Navigation Drawer */}
       {mobileMenuOpen && (
-        <div className="border-t border-[#153E38]/10 bg-white px-4 py-5 lg:hidden">
+        <div className="border-t border-[#153E38]/10 bg-white px-4 py-5 xl:hidden">
           <div className="flex flex-col gap-3 text-sm font-medium">
             <button type="button" onClick={() => go('/')} className="py-1.5 text-left text-[#0E2B26]">
               {labels.navHome}

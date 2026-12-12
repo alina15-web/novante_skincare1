@@ -143,12 +143,12 @@ export function ProductCard({ product, variant = 'light' }: ProductCardProps) {
           </a>
         </div>
 
-        <div className="mt-3 flex items-center gap-1.5">
+        <div className="mt-3 flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             disabled={!inStock}
             onClick={() => addToCart(product.id, 1)}
-            className={`flex flex-1 items-center justify-center gap-1.5 px-2.5 py-2.5 text-[11px] font-medium transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45 ${
+            className={`flex grow-[3] items-center justify-center gap-1.5 px-2.5 py-2.5 text-[11px] font-medium transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45 ${
               isLuxuryTheme
                 ? 'bg-[#D9C7A0] text-[#0E2B26] hover:bg-[#e5d5b3]'
                 : 'bg-[#153E38] text-white hover:bg-[#10312C]'
@@ -161,7 +161,7 @@ export function ProductCard({ product, variant = 'light' }: ProductCardProps) {
           <button
             type="button"
             onClick={() => triggerWhatsAppProductOrder(product)}
-            className={`flex shrink-0 items-center justify-center gap-1.5 border px-2.5 py-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+            className={`flex grow items-center justify-center gap-1.5 border px-2.5 py-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
               isLuxuryTheme
                 ? 'border-[#D9C7A0]/50 text-[#D9C7A0] hover:bg-[#D9C7A0]/10'
                 : 'border-[#153E38]/30 text-[#153E38] hover:bg-[#B7CBB8]/25'
