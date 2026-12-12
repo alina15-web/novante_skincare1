@@ -29,6 +29,13 @@ import { formatPriceKgs } from '../utils/commerce';
 import { catalogQueryString, type ProductPage } from '../utils/productsApi';
 import { Pagination } from './CatalogView';
 import { ProductImportPanel } from './ProductImportPanel';
+import {
+  DEFAULT_ANNOUNCEMENT_ITEMS,
+  MAX_ANNOUNCEMENT_ITEMS,
+  MAX_ANNOUNCEMENT_LENGTH,
+  announcementOf,
+  cleanAnnouncementItems,
+} from '../utils/announcement';
 
 interface AdminDashboardData {
   brands: Brand[];
@@ -126,6 +133,35 @@ export function AdminView() {
   const [deliveryFeeInput, setDeliveryFeeInput] = useState('250');
   const [freeThresholdInput, setFreeThresholdInput] = useState('5000');
   const [newAdminPassword, setNewAdminPassword] = useState('');
+  // Announcement bar (one message per line)
+  const [annEnabled, setAnnEnabled] = useState(true);
+  const [annText, setAnnText] = useState('');
+  const [annSaving, setAnnSaving] = useState(false);
+
+  const handleSaveAnnouncement = async () => {
+    if (!adminToken) return;
+    const items = cleanAnnouncementItems(annText.split('\n'));
+    if (annEnabled && items.length === 0) {
+      setActionError('Добавьте хотя бы одну строку или выключите бегущую строку.');
+      return;
+    }
+    setAnnSaving(true);
+    try {
+      const res = await fetch('/api/admin/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ announcementEnabled: annEnabled, announcementItems: items }),
+      });
+      if (!res.ok) throw new Error('Не удалось сохранить бегущую строку.');
+      await loadDashboard();
+      await refreshStore();
+      notify('Бегущая строка сохранена.');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Ошибка сохранения.');
+    } finally {
+      setAnnSaving(false);
+    }
+  };
 
   const notify = (msg: string) => {
     setActionError(null);
@@ -191,6 +227,9 @@ export function AdminView() {
       setWhatsappInput(data.settings.whatsappNumber);
       setDeliveryFeeInput(String(data.settings.deliveryFeeKgs));
       setFreeThresholdInput(String(data.settings.freeDeliveryThresholdKgs));
+      const ann = announcementOf(data.settings);
+      setAnnEnabled(data.settings.announcementEnabled !== false);
+      setAnnText(ann.items.join('\n'));
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Ошибка загрузки.');
     }
@@ -1901,6 +1940,45 @@ export function AdminView() {
           {/* 7. WhatsApp Settings & Promos */}
           {tab === 'settings' && (
             <div className="grid grid-cols-1 gap-8 md:grid-cols-2">
+              <div className="space-y-3 border border-[#064B40]/15 bg-white p-6 md:col-span-2">
+                <h2 className="font-editorial text-2xl font-medium">Бегущая строка над меню</h2>
+                <label className="flex items-center gap-2 text-xs text-[#052F29]">
+                  <input
+                    type="checkbox"
+                    checked={annEnabled}
+                    onChange={(e) => setAnnEnabled(e.target.checked)}
+                    className="accent-[#064B40]"
+                  />
+                  Показывать бегущую строку на сайте
+                </label>
+                <label className="block text-xs text-[#052F29]/75">
+                  Сообщения — каждое с новой строки (до {MAX_ANNOUNCEMENT_ITEMS}, до {MAX_ANNOUNCEMENT_LENGTH}{' '}
+                  символов). Значок ✦ и разделители добавятся сами.
+                  <textarea
+                    value={annText}
+                    onChange={(e) => setAnnText(e.target.value)}
+                    rows={6}
+                    className="mt-1.5 w-full border border-[#064B40]/20 px-3 py-2 text-sm text-[#052F29]"
+                  />
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={annSaving}
+                    onClick={() => void handleSaveAnnouncement()}
+                    className="bg-[#064B40] px-4 py-2 text-xs font-semibold text-white hover:bg-[#05382F] disabled:opacity-50"
+                  >
+                    {annSaving ? 'Сохранение…' : 'Сохранить бегущую строку'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAnnText(DEFAULT_ANNOUNCEMENT_ITEMS.join('\n'))}
+                    className="border border-[#064B40]/30 px-4 py-2 text-xs font-semibold text-[#064B40] hover:bg-[#F5F6F4]"
+                  >
+                    Вернуть текст по умолчанию
+                  </button>
+                </div>
+              </div>
               <div className="space-y-3 border border-[#064B40]/15 bg-white p-6 md:col-span-2">
                 <h2 className="font-editorial text-2xl font-medium">Уведомления в Telegram</h2>
                 {dashboard.telegramConfigured ? (

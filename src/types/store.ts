@@ -161,6 +161,9 @@ export interface SiteSettings {
   instagramUrl: string;
   freeDeliveryThresholdKgs: number;
   deliveryFeeKgs: number;
+  /** Announcement bar (ticker) above the header. Missing → defaults from utils/announcement. */
+  announcementEnabled?: boolean;
+  announcementItems?: string[];
 }
 
 export interface StoreBootstrapPayload {

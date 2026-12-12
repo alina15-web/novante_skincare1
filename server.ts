@@ -68,6 +68,7 @@ import {
   isAllowedBrandOrCategoryName,
 } from './src/utils/commerce.js';
 import { isLanguage, loc, tr } from './src/utils/i18n.js';
+import { cleanAnnouncementItems } from './src/utils/announcement.js';
 
 dotenv.config();
 
@@ -1977,6 +1978,12 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
     }
     if (typeof body.deliveryFeeKgs === 'number') {
       db.settings.deliveryFeeKgs = Math.max(0, Math.round(body.deliveryFeeKgs));
+    }
+    if (typeof body.announcementEnabled === 'boolean') {
+      db.settings.announcementEnabled = body.announcementEnabled;
+    }
+    if (body.announcementItems !== undefined) {
+      db.settings.announcementItems = cleanAnnouncementItems(body.announcementItems);
     }
     saveDb(db);
     res.json({ settings: db.settings });

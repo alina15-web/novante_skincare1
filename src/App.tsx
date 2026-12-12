@@ -1,6 +1,7 @@
 import React from 'react';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { AdminView } from './components/AdminView';
+import { AnnouncementBar } from './components/AnnouncementBar';
 import { AiAssistantDrawer } from './components/AiAssistantDrawer';
 import { CartDrawer } from './components/CartDrawer';
 import { CatalogView } from './components/CatalogView';
@@ -106,6 +107,7 @@ function AppShell() {
         </div>
       )}
 
+      <AnnouncementBar />
       <Header />
 
       {loading ? (

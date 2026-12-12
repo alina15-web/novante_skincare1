@@ -33,6 +33,34 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Announcement bar: the track holds two identical halves and moves by exactly one half,
+   so the loop has no visible jump. */
+@keyframes novante-ticker {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.ticker-track {
+  animation: novante-ticker var(--ticker-duration, 32s) linear infinite;
+  will-change: transform;
+}
+
+.ticker:hover .ticker-track,
+.ticker:focus-within .ticker-track {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* No movement: the first items stay readable in place. */
+  .ticker-track {
+    animation: none !important;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
