@@ -3,6 +3,7 @@
 // Refuses to overwrite a remote database that already holds data unless --force is given.
 import dotenv from 'dotenv';
 import { createDbClient, ensureSchema, readDatabase, writeDatabase } from '../server/db.js';
+import { readAllProducts, upsertProducts } from '../server/products.js';
 
 dotenv.config();
 
@@ -28,6 +29,8 @@ async function main() {
   }
 
   await writeDatabase(remote, store);
+  const products = await readAllProducts(local);
+  await upsertProducts(remote, products);
 
   const media = await local.execute(
     'SELECT filename, mime_type, data, size_bytes, created_at FROM media_files'
@@ -44,7 +47,7 @@ async function main() {
   }
 
   console.log(
-    `Copied ${store.products.length} products, ${store.orders.length} orders, ` +
+    `Copied ${products.length} products, ${store.orders.length} orders, ` +
       `${store.reviews.length} reviews and ${media.rows.length} images to Turso.`
   );
   local.close();

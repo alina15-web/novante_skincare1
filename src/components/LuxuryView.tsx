@@ -1,13 +1,17 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { t, tr } from '../utils/i18n';
+import { useProductPage } from '../utils/productsApi';
+import { Pagination } from './CatalogView';
 import { ProductCard } from './ProductCard';
 
 export function LuxuryView() {
-  const { lang, products, setIsAiOpen } = useStore();
+  const { lang, rememberProducts, setIsAiOpen } = useStore();
   const labels = t(lang);
-  const luxuryProducts = products.filter((p) => p.isLuxury);
+  const [page, setPage] = useState(1);
+  const { data } = useProductPage({ luxury: true, page, pageSize: 24 }, rememberProducts);
+  const luxuryProducts = data?.items || [];
 
   return (
     <main className="min-h-screen bg-[#153E38] text-white">
@@ -38,7 +42,9 @@ export function LuxuryView() {
       </section>
 
       <section className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8 lg:py-20">
-        {luxuryProducts.length === 0 ? (
+        {!data ? (
+          <p className="text-center text-sm uppercase tracking-widest text-[#B7CBB8]">NOVANTÉ…</p>
+        ) : luxuryProducts.length === 0 ? (
           <p className="text-center text-sm text-[#B7CBB8]">
             {tr(lang, {
               ru: 'В данный момент в премиальной коллекции нет доступных позиций.',
@@ -53,6 +59,17 @@ export function LuxuryView() {
               <ProductCard key={product.id} product={product} variant="luxury" />
             ))}
           </div>
+        )}
+        {data && data.pages > 1 && (
+          <Pagination
+            page={page}
+            pages={data.pages}
+            lang={lang}
+            onChange={(n) => {
+              setPage(n);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
         )}
       </section>
     </main>

@@ -7,6 +7,7 @@ import {
   OFFICIAL_WHATSAPP_NUMBER,
 } from '../utils/commerce';
 import { t, loc, tr } from '../utils/i18n';
+import type { Product } from '../types/store';
 
 interface ChatMessage {
   id: string;
@@ -16,8 +17,17 @@ interface ChatMessage {
 }
 
 export function AiAssistantDrawer() {
-  const { lang, isAiOpen, setIsAiOpen, isCartOpen, products, settings, addToCart, navigate } =
-    useStore();
+  const {
+    lang,
+    isAiOpen,
+    setIsAiOpen,
+    isCartOpen,
+    products,
+    rememberProducts,
+    settings,
+    addToCart,
+    navigate,
+  } = useStore();
   const labels = t(lang);
 
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -72,11 +82,14 @@ export function AiAssistantDrawer() {
       const data = (await res.json()) as {
         reply?: string;
         recommendedProductIds?: string[];
+        recommendedProducts?: Product[];
         error?: string;
       };
       if (!res.ok) {
         throw new Error(data.error || 'Не удалось получить ответ от AI-консультанта.');
       }
+      // Recommended items may not be among the products loaded so far.
+      rememberProducts((data.recommendedProducts || []).filter(Boolean));
 
       setMessages((prev) => [
         ...prev,

@@ -14,11 +14,11 @@ import type {
   SiteSettings,
   StoreBranch,
 } from '../src/types/store';
+import { ensureProductSchema, upsertProducts } from './products.js';
 
 export interface StoreDatabase {
   brands: Brand[];
   categories: Category[];
-  products: Product[];
   branches: StoreBranch[];
   banners: Banner[];
   instagramPosts: InstagramPost[];
@@ -56,7 +56,10 @@ const IMG_MODOOBAREUN = '/src/assets/images/product_modoobareun_mask_17962933189
 const IMG_VITAMINS = '/src/assets/images/product_korean_vitamins_1796293319564.jpg';
 const IMG_BOUTIQUE = '/src/assets/images/boutique_novante_interior_1796293320437.jpg';
 
-function createInitialDatabase(): StoreDatabase {
+/** Seed store for an empty database; products are stored separately (server/products.ts). */
+export type SeedDatabase = StoreDatabase & { products: Product[] };
+
+function createInitialDatabase(): SeedDatabase {
   return {
     brands: [
       {
@@ -744,6 +747,13 @@ export async function ensureSchema(client: Client): Promise<void> {
     await client.execute('PRAGMA journal_mode = WAL');
   }
   await client.batch(SCHEMA_STATEMENTS, 'write');
+  await ensureProductSchema(client);
+}
+
+/** Database client for product queries (server/products.ts), after queued writes. */
+export async function getProductClient(): Promise<Client> {
+  await pendingWrite.catch(() => undefined);
+  return getReadyClient();
 }
 
 async function getReadyClient(): Promise<Client> {
@@ -762,7 +772,7 @@ function buildWriteStatements(db: StoreDatabase): InStatement[] {
   const stmts: InStatement[] = [
     'DELETE FROM brands',
     'DELETE FROM categories',
-    'DELETE FROM products',
+    // products are NOT rewritten here: they are written row by row (server/products.ts)
     'DELETE FROM branches',
     'DELETE FROM banners',
     'DELETE FROM instagram_posts',
@@ -784,25 +794,6 @@ function buildWriteStatements(db: StoreDatabase): InStatement[] {
       args: [c.sortOrder, c.id, c.slug, JSON.stringify(c)],
     })
   );
-
-  db.products.forEach((p, idx) => {
-    const normalized: Product = {
-      ...p,
-      isPublished: p.isPublished !== false,
-    };
-    stmts.push({
-      sql: 'INSERT INTO products (sort_idx, id, slug, is_published, price_kgs, data_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      args: [
-        idx,
-        normalized.id,
-        normalized.slug,
-        normalized.isPublished ? 1 : 0,
-        normalized.priceKgs,
-        JSON.stringify(normalized),
-        normalized.createdAt,
-      ],
-    });
-  });
 
   db.branches.forEach((b, idx) =>
     stmts.push({
@@ -869,7 +860,6 @@ export async function readDatabase(client: Client): Promise<StoreDatabase | null
       "SELECT value_json FROM app_config WHERE key = 'adminAuth'",
       'SELECT data_json FROM brands ORDER BY sort_idx ASC',
       'SELECT data_json FROM categories ORDER BY sort_order ASC',
-      'SELECT data_json FROM products ORDER BY sort_idx ASC',
       'SELECT data_json FROM branches ORDER BY sort_idx ASC',
       'SELECT data_json FROM banners ORDER BY sort_idx ASC',
       'SELECT data_json FROM instagram_posts ORDER BY sort_idx ASC',
@@ -895,16 +885,12 @@ export async function readDatabase(client: Client): Promise<StoreDatabase | null
   return {
     brands: parseList<Brand>(0),
     categories: parseList<Category>(1),
-    products: parseList<Product>(2).map((p) => ({
-      ...p,
-      isPublished: p.isPublished !== false,
-    })),
-    branches: parseList<StoreBranch>(3),
-    banners: parseList<Banner>(4),
-    instagramPosts: parseList<InstagramPost>(5),
-    reviews: parseList<Review>(6),
-    promoCodes: parseList<PromoCode>(7),
-    orders: parseList<Order>(8),
+    branches: parseList<StoreBranch>(2),
+    banners: parseList<Banner>(3),
+    instagramPosts: parseList<InstagramPost>(4),
+    reviews: parseList<Review>(5),
+    promoCodes: parseList<PromoCode>(6),
+    orders: parseList<Order>(7),
     settings: settingsJson ? (JSON.parse(String(settingsJson)) as SiteSettings) : fallback.settings,
     adminAuth: authJson
       ? (JSON.parse(String(authJson)) as { passwordHash: string | null })
@@ -920,21 +906,22 @@ async function loadOrInitialize(client: Client): Promise<StoreDatabase> {
   if (fs.existsSync(LEGACY_JSON_FILE)) {
     try {
       const raw = fs.readFileSync(LEGACY_JSON_FILE, 'utf-8');
-      const parsed = JSON.parse(raw) as StoreDatabase;
-      parsed.products = (parsed.products || []).map((p) => ({
-        ...p,
-        isPublished: p.isPublished !== false,
-      }));
-      await writeDatabase(client, parsed);
-      return parsed;
+      const parsed = JSON.parse(raw) as SeedDatabase;
+      return await writeSeed(client, parsed);
     } catch (err) {
       console.error('Failed to migrate store.json to SQLite:', err);
     }
   }
 
-  const initial = createInitialDatabase();
-  await writeDatabase(client, initial);
-  return initial;
+  return writeSeed(client, createInitialDatabase());
+}
+
+/** Stores a whole seed store (including its products); returns the store without products. */
+export async function writeSeed(client: Client, seed: SeedDatabase): Promise<StoreDatabase> {
+  const { products, ...store } = seed;
+  await upsertProducts(client, products || []);
+  await writeDatabase(client, store);
+  return store;
 }
 
 /**

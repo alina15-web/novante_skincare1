@@ -19,14 +19,17 @@ import { ProductDetailView } from './components/ProductDetailView';
 import { StoresView } from './components/StoresView';
 
 function AppShell() {
-  const { route, loading, error, refreshStore, gmpQuotaExceeded } = useStore();
+  const { route: fullRoute, loading, error, refreshStore, gmpQuotaExceeded } = useStore();
+  // navigate() may carry a query string (e.g. /catalog?q=…); pages match on the path.
+  const route = fullRoute.split('?')[0];
 
   const renderPage = () => {
     if (route === '/' || route === '') {
       return <HomeView />;
     }
     if (route === '/catalog') {
-      return <CatalogView />;
+      // Re-mount when the search in the address changes, so it is picked up.
+      return <CatalogView key={fullRoute} />;
     }
     if (route.startsWith('/catalog/')) {
       const slug = decodeURIComponent(route.replace('/catalog/', '').split('?')[0]);

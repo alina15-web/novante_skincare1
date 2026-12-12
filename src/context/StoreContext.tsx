@@ -15,6 +15,7 @@ import type {
 } from '../types/store';
 import { buildWhatsAppOrderMessage, buildWhatsAppUrl } from '../utils/commerce';
 import { isLanguage, LANGUAGES, loc } from '../utils/i18n';
+import { fetchProductsByIds } from '../utils/productsApi';
 
 interface WhatsAppFallbackState {
   message: string;
@@ -30,7 +31,15 @@ interface StoreContextValue {
   refreshStore: () => Promise<void>;
   brands: Brand[];
   categories: Category[];
+  /**
+   * Products known in this browser session (showcase + every page, search result, cart and
+   * favorite item loaded so far) — NOT the whole catalog, which is paged from the server.
+   */
   products: Product[];
+  /** Adds freshly loaded products to `products`. */
+  rememberProducts: (items: Product[]) => void;
+  /** Number of published products in the catalog. */
+  productCount: number;
   branches: StoreBranch[];
   banners: Banner[];
   reviews: Review[];
@@ -80,13 +89,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     document.documentElement.lang = LANGUAGES.find((l) => l.code === lang)?.htmlLang || 'ru';
   }, [lang]);
 
-  const [route, setRoute] = useState<string>(() => window.location.pathname || '/');
+  const [route, setRoute] = useState<string>(() => (window.location.pathname || '/') + window.location.search);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [brands, setBrands] = useState<Brand[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [productCount, setProductCount] = useState(0);
+
+  const rememberProducts = useCallback((items: Product[]) => {
+    if (!items.length) return;
+    setProducts((prev) => {
+      const byId = new Map(prev.map((p) => [p.id, p]));
+      let changed = false;
+      for (const p of items) {
+        if (byId.get(p.id) !== p) {
+          byId.set(p.id, p);
+          changed = true;
+        }
+      }
+      return changed ? [...byId.values()] : prev;
+    });
+  }, []);
   const [branches, setBranches] = useState<StoreBranch[]>([]);
   const [banners, setBanners] = useState<Banner[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
@@ -126,7 +151,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const navigate = useCallback((path: string) => {
-    if (path !== window.location.pathname) {
+    if (path !== window.location.pathname + window.location.search) {
       window.history.pushState({}, '', path);
     }
     setRoute(path);
@@ -134,7 +159,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const onPopState = () => setRoute(window.location.pathname || '/');
+    const onPopState = () => setRoute((window.location.pathname || '/') + window.location.search);
     const onQuota = () => setGmpQuotaExceeded(true);
     window.addEventListener('popstate', onPopState);
     window.addEventListener('gmp-quota-exceeded', onQuota);
@@ -152,16 +177,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem('novante_favorites', JSON.stringify(favorites));
   }, [favorites]);
 
+  const loadedOnceRef = React.useRef(false);
   const refreshStore = useCallback(async () => {
     try {
-      setLoading(true);
+      // The full-page loader only on the first load: a later refresh (e.g. after an
+      // admin save) must not unmount the page and lose its state.
+      if (!loadedOnceRef.current) setLoading(true);
       setError(null);
       const res = await fetch('/api/bootstrap');
       if (!res.ok) throw new Error('Не удалось загрузить каталог магазина.');
       const data = (await res.json()) as StoreBootstrapPayload;
       setBrands(data.brands);
       setCategories(data.categories);
+      // Fresh showcase replaces the cache (prices/stock may have changed); cart and
+      // favorite items are refetched by the effect below.
       setProducts(data.products);
+      setProductCount(data.productCount ?? data.products.length);
       setBranches(data.branches);
       setBanners(data.banners);
       setReviews(data.reviews);
@@ -169,6 +200,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setInstagramGraphConnected(data.instagramGraphConnected);
       setPromoCodes(data.promoCodes);
       setSettings(data.settings);
+      loadedOnceRef.current = true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка загрузки данных.');
     } finally {
@@ -179,6 +211,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     void refreshStore();
   }, [refreshStore]);
+
+  // Cart and favorites hold only ids: load the products that aren't known yet.
+  const missingIdsKey = loading
+    ? ''
+    : Array.from(new Set([...cart.map((i) => i.productId), ...favorites]))
+        .filter((id) => !products.some((p) => p.id === id))
+        .sort()
+        .join(',');
+  useEffect(() => {
+    if (!missingIdsKey) return;
+    let cancelled = false;
+    fetchProductsByIds(missingIdsKey.split(','))
+      .then((items) => {
+        if (!cancelled) rememberProducts(items);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [missingIdsKey, rememberProducts]);
 
   const addToCart = useCallback((productId: string, quantity = 1) => {
     setCart((prev) => {
@@ -270,6 +322,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         brands,
         categories,
         products,
+        rememberProducts,
+        productCount,
         branches,
         banners,
         reviews,

@@ -166,7 +166,9 @@ export interface SiteSettings {
 export interface StoreBootstrapPayload {
   brands: Brand[];
   categories: Category[];
+  /** Showcase only (bestsellers, new, luxury); the full catalog is paged via /api/products. */
   products: Product[];
+  productCount?: number;
   branches: StoreBranch[];
   banners: Banner[];
   reviews: Review[];

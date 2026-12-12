@@ -5,7 +5,8 @@
 import fs from 'node:fs';
 import dotenv from 'dotenv';
 import { createDbClient, ensureSchema, readDatabase, writeDatabase, type StoreDatabase } from '../server/db.js';
-import type { LocalizedText } from '../src/types/store.js';
+import { readAllProducts, upsertProducts } from '../server/products.js';
+import type { LocalizedText, Product } from '../src/types/store.js';
 
 dotenv.config();
 
@@ -25,12 +26,16 @@ async function open() {
   const url = process.env.TURSO_DATABASE_URL?.trim() || 'file:data/novante.db';
   const client = await createDbClient(url, process.env.TURSO_AUTH_TOKEN?.trim());
   await ensureSchema(client);
-  const db = await readDatabase(client);
-  if (!db) throw new Error('The database is empty.');
+  const store = await readDatabase(client);
+  if (!store) throw new Error('The database is empty.');
+  const db = { ...store, products: await readAllProducts(client) };
   return { client, db };
 }
 
-function recordsOf(db: StoreDatabase, section: Section): Array<{ id: string } & Record<string, unknown>> {
+function recordsOf(
+  db: StoreDatabase & { products: Product[] },
+  section: Section
+): Array<{ id: string } & Record<string, unknown>> {
   return db[section] as unknown as Array<{ id: string } & Record<string, unknown>>;
 }
 
@@ -77,7 +82,9 @@ async function applyFile(file: string) {
       }
     }
   }
-  await writeDatabase(client, db);
+  const { products, ...store } = db;
+  await writeDatabase(client, store);
+  await upsertProducts(client, products);
   console.log(`Updated ${updated} fields${missing ? `; ${missing} ids not found (skipped)` : ''}.`);
   client.close();
 }

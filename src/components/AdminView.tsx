@@ -26,11 +26,14 @@ import type {
   StoreBranch,
 } from '../types/store';
 import { formatPriceKgs } from '../utils/commerce';
+import { catalogQueryString, type ProductPage } from '../utils/productsApi';
+import { Pagination } from './CatalogView';
+import { ProductImportPanel } from './ProductImportPanel';
 
 interface AdminDashboardData {
   brands: Brand[];
   categories: Category[];
-  products: Product[];
+  productStats: { total: number; published: number; lowStock: number; samples: number };
   branches: StoreBranch[];
   banners: Banner[];
   instagramPosts: InstagramPost[];
@@ -39,6 +42,7 @@ interface AdminDashboardData {
   promoCodes: PromoCode[];
   orders: Order[];
   settings: SiteSettings;
+  telegramConfigured?: boolean;
   analytics: {
     totalRevenueKgs: number;
     ordersCount: number;
@@ -136,8 +140,43 @@ export function AdminView() {
       .catch(() => setAuthStatus({ configured: false, mode: 'unclaimed' }));
   }, []);
 
+  // Products: one page at a time (the catalog can hold tens of thousands of items).
+  const [productList, setProductList] = useState<ProductPage | null>(null);
+  const [productSearch, setProductSearch] = useState('');
+  const [productPage, setProductPage] = useState(1);
+  const [productFilter, setProductFilter] = useState<'all' | 'lowStock' | 'samples'>('all');
+
+  const loadProducts = useCallback(async () => {
+    if (!adminToken) return;
+    const qs = catalogQueryString({
+      q: productSearch.trim() || undefined,
+      page: productPage,
+      pageSize: 30,
+      sort: 'newest',
+      lowStock: productFilter === 'lowStock',
+      sample: productFilter === 'samples' ? 'yes' : undefined,
+    });
+    const res = await fetch(`/api/admin/products?${qs}`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    if (res.ok) setProductList((await res.json()) as ProductPage);
+  }, [adminToken, productSearch, productPage, productFilter]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => void loadProducts(), productSearch ? 300 : 0);
+    return () => clearTimeout(timer);
+  }, [loadProducts, productSearch]);
+
+  useEffect(() => {
+    setProductPage(1);
+  }, [productSearch, productFilter]);
+
+  const loadProductsRef = useRef(loadProducts);
+  loadProductsRef.current = loadProducts;
+
   const loadDashboard = useCallback(async () => {
     if (!adminToken) return;
+    void loadProductsRef.current();
     try {
       const res = await fetch('/api/admin/dashboard', {
         headers: { Authorization: `Bearer ${adminToken}` },
@@ -599,9 +638,7 @@ export function AdminView() {
     );
   }
 
-  const sampleProductsCount = dashboard
-    ? dashboard.products.filter((p) => p.isSample).length
-    : 0;
+  const sampleProductsCount = dashboard?.productStats.samples ?? 0;
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
@@ -744,6 +781,15 @@ export function AdminView() {
           {/* 2. Products CRUD */}
           {tab === 'products' && (
             <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
+              <div className="lg:col-span-12">
+                <ProductImportPanel
+                  token={adminToken}
+                  onDone={async () => {
+                    await loadDashboard();
+                    await refreshStore();
+                  }}
+                />
+              </div>
               <form
                 ref={productFormRef}
                 onSubmit={(e) => void handleSaveProduct(e)}
@@ -1148,14 +1194,42 @@ export function AdminView() {
                   </div>
                 )}
 
-                {dashboard.products.length === 0 ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="search"
+                    value={productSearch}
+                    onChange={(e) => setProductSearch(e.target.value)}
+                    placeholder={isKg ? 'Аталышы, бренд же артикул боюнча издөө' : 'Поиск по названию, бренду или артикулу'}
+                    aria-label="Поиск товаров"
+                    className="min-w-0 flex-1 border border-[#064B40]/20 bg-white px-3 py-2 text-xs"
+                  />
+                  <select
+                    value={productFilter}
+                    onChange={(e) => setProductFilter(e.target.value as typeof productFilter)}
+                    aria-label="Фильтр товаров"
+                    className="border border-[#064B40]/20 bg-white px-2 py-2 text-xs"
+                  >
+                    <option value="all">Все товары</option>
+                    <option value="lowStock">Остаток ≤ 5</option>
+                    <option value="samples">Образцы</option>
+                  </select>
+                  <span className="tabular-nums text-xs text-[#052F29]/65">
+                    {productList
+                      ? `${productList.total.toLocaleString('ru-RU')} из ${dashboard.productStats.total.toLocaleString('ru-RU')}`
+                      : '…'}
+                  </span>
+                </div>
+
+                {productList && productList.items.length === 0 ? (
                   <div className="border border-[#064B40]/12 bg-white p-10 text-center text-sm text-[#052F29]/70">
-                    {isKg
-                      ? 'Азырынча товар жок. Сол жактагы форма аркылуу биринчи косметикаңызды кошуңуз.'
-                      : 'Товаров пока нет. Добавьте первую позицию через форму слева.'}
+                    {productSearch || productFilter !== 'all'
+                      ? 'Ничего не найдено.'
+                      : isKg
+                        ? 'Азырынча товар жок. Сол жактагы форма аркылуу биринчи косметикаңызды кошуңуз.'
+                        : 'Товаров пока нет. Добавьте первую позицию через форму слева или загрузите файл.'}
                   </div>
                 ) : (
-                  dashboard.products.map((p) => {
+                  (productList?.items || []).map((p) => {
                     const published = p.isPublished !== false;
                     return (
                       <div
@@ -1285,6 +1359,14 @@ export function AdminView() {
                       </div>
                     );
                   })
+                )}
+                {productList && productList.pages > 1 && (
+                  <Pagination
+                    page={productPage}
+                    pages={productList.pages}
+                    lang={lang}
+                    onChange={setProductPage}
+                  />
                 )}
               </div>
             </div>
@@ -1819,6 +1901,35 @@ export function AdminView() {
           {/* 7. WhatsApp Settings & Promos */}
           {tab === 'settings' && (
             <div className="grid grid-cols-1 gap-8 md:grid-cols-2">
+              <div className="space-y-3 border border-[#064B40]/15 bg-white p-6 md:col-span-2">
+                <h2 className="font-editorial text-2xl font-medium">Уведомления в Telegram</h2>
+                {dashboard.telegramConfigured ? (
+                  <p className="text-xs text-[#052F29]/75">
+                    Подключено: о каждом новом заказе (и об онлайн-оплате) придёт сообщение в Telegram.
+                  </p>
+                ) : (
+                  <p className="text-xs text-amber-900">
+                    Не настроено. Добавьте в переменные окружения хостинга TELEGRAM_BOT_TOKEN (от @BotFather) и
+                    TELEGRAM_CHAT_ID, затем сделайте новый деплой.
+                  </p>
+                )}
+                <button
+                  type="button"
+                  disabled={!dashboard.telegramConfigured}
+                  onClick={async () => {
+                    const res = await fetch('/api/admin/telegram/test', {
+                      method: 'POST',
+                      headers: { Authorization: `Bearer ${adminToken}` },
+                    });
+                    const data = (await res.json().catch(() => ({}))) as { error?: string };
+                    if (res.ok) notify('Тестовое сообщение отправлено в Telegram.');
+                    else setActionError(data.error || 'Не удалось отправить сообщение.');
+                  }}
+                  className="border border-[#064B40] px-4 py-2 text-xs font-semibold text-[#064B40] hover:bg-[#064B40] hover:text-white disabled:opacity-40"
+                >
+                  Отправить тестовое сообщение
+                </button>
+              </div>
               <form
                 onSubmit={(e) => void handleSaveSettings(e)}
                 className="space-y-4 border border-[#064B40]/15 bg-white p-6"

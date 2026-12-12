@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Heart, MessageCircle, ShoppingBag, Star } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { formatPriceKgs } from '../utils/commerce';
 import { t, loc, tr } from '../utils/i18n';
+import { fetchProduct } from '../utils/productsApi';
 
 interface ProductDetailViewProps {
   slug: string;
@@ -13,6 +14,7 @@ export function ProductDetailView({ slug }: ProductDetailViewProps) {
     lang,
     navigate,
     products,
+    rememberProducts,
     reviews,
     favorites,
     toggleFavorite,
@@ -22,6 +24,28 @@ export function ProductDetailView({ slug }: ProductDetailViewProps) {
   const labels = t(lang);
 
   const product = products.find((p) => p.slug === slug || p.id === slug);
+  // Not among the products loaded so far (direct link): ask the server.
+  const [lookup, setLookup] = useState<'idle' | 'loading' | 'missing'>('idle');
+  useEffect(() => {
+    if (product) return;
+    let cancelled = false;
+    setLookup('loading');
+    fetchProduct(slug)
+      .then((found) => {
+        if (cancelled) return;
+        if (found) {
+          rememberProducts([found]);
+          setLookup('idle');
+        } else {
+          setLookup('missing');
+        }
+      })
+      .catch(() => !cancelled && setLookup('missing'));
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug, Boolean(product)]);
   const [qty, setQty] = useState(1);
   const [authorName, setAuthorName] = useState('');
   const [rating, setRating] = useState(5);
@@ -29,6 +53,14 @@ export function ProductDetailView({ slug }: ProductDetailViewProps) {
   const [reviewNotice, setReviewNotice] = useState<string | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [submittingReview, setSubmittingReview] = useState(false);
+
+  if (!product && lookup !== 'missing') {
+    return (
+      <main className="mx-auto max-w-4xl px-4 py-24 text-center">
+        <p className="text-sm uppercase tracking-widest text-[#153E38]">NOVANTÉ…</p>
+      </main>
+    );
+  }
 
   if (!product) {
     return (

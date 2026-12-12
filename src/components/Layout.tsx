@@ -18,6 +18,7 @@ import {
   OFFICIAL_WHATSAPP_NUMBER,
 } from '../utils/commerce';
 import { t, loc, tr, LANGUAGES } from '../utils/i18n';
+import { useProductPage } from '../utils/productsApi';
 import type { Language } from '../types/store';
 
 export function Header() {
@@ -491,21 +492,21 @@ export function Footer() {
 }
 
 export function SearchModal() {
-  const { lang, isSearchOpen, setIsSearchOpen, products, navigate } = useStore();
+  const { isSearchOpen } = useStore();
+  return isSearchOpen ? <SearchDialog /> : null;
+}
+
+function SearchDialog() {
+  const { lang, setIsSearchOpen, rememberProducts, navigate } = useStore();
   const labels = t(lang);
   const [query, setQuery] = useState('');
 
-  if (!isSearchOpen) return null;
-
-  const matches = query.trim()
-    ? products
-        .filter((p) =>
-          `${p.name.ru} ${p.name.kg} ${p.brandName} ${p.sku}`
-            .toLowerCase()
-            .includes(query.trim().toLowerCase())
-        )
-        .slice(0, 6)
-    : [];
+  // Server-side full-text search (debounced), first 6 matches.
+  const { data, loading } = useProductPage(
+    query.trim() ? { q: query.trim(), pageSize: 6 } : null,
+    rememberProducts
+  );
+  const matches = query.trim() ? data?.items || [] : [];
 
   return (
     <div
@@ -514,7 +515,7 @@ export function SearchModal() {
       aria-modal="true"
       aria-label={tr(lang, { ru: "Поиск по каталогу", kg: "Каталогдон издөө", en: "Search the catalog", ko: "카탈로그 검색" })}
     >
-      <div className="w-full max-w-2xl bg-white p-6 shadow-2xl">
+      <div className="max-h-[calc(100dvh-6rem)] w-full max-w-2xl overflow-y-auto bg-white p-6 shadow-2xl">
         <div className="flex items-center justify-between gap-4 border-b border-[#153E38]/15 pb-3">
           <div className="flex flex-1 items-center gap-3">
             <Search className="h-5 w-5 text-[#153E38]" />
@@ -546,7 +547,9 @@ export function SearchModal() {
         {query.trim() && (
           <div className="mt-4 divide-y divide-[#153E38]/10">
             {matches.length === 0 ? (
-              <p className="py-6 text-center text-sm text-[#0E2B26]/65">{labels.noProductsFound}</p>
+              <p className="py-6 text-center text-sm text-[#0E2B26]/65">
+                {loading || !data ? '…' : labels.noProductsFound}
+              </p>
             ) : (
               matches.map((p) => (
                 <button
@@ -567,6 +570,23 @@ export function SearchModal() {
                   </span>
                 </button>
               ))
+            )}
+            {data && data.total > matches.length && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsSearchOpen(false);
+                  navigate(`/catalog?q=${encodeURIComponent(query.trim())}`);
+                }}
+                className="w-full px-2 py-3 text-center text-xs font-semibold uppercase tracking-wider text-[#153E38] hover:bg-[#B7CBB8]/15"
+              >
+                {tr(lang, {
+                  ru: `Все результаты (${data.total})`,
+                  kg: `Бардык натыйжалар (${data.total})`,
+                  en: `All results (${data.total})`,
+                  ko: `전체 결과 (${data.total})`,
+                })}
+              </button>
             )}
           </div>
         )}

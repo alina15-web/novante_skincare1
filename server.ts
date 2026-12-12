@@ -15,8 +15,29 @@ import {
   saveDb,
   saveMediaFile,
   verifyPasswordHash,
+  getProductClient,
   type StoreDatabase,
 } from './server/db.js';
+import {
+  adjustStock,
+  deleteProduct,
+  deleteSampleProducts,
+  getProduct,
+  getProductsByIds,
+  getProductsBySkus,
+  productStats,
+  queryProducts,
+  upsertProducts,
+  type ProductQuery,
+} from './server/products.js';
+import {
+  IMPORT_FIELDS,
+  importProducts,
+  MAX_IMPORT_ROWS,
+  productToRow,
+  type ImportRow,
+} from './server/productImport.js';
+import { notifyOrder, sendTelegramMessage, telegramConfig } from './server/telegram.js';
 import { getStripe, isStripeEnabled, isStripeTestMode } from './server/stripe.js';
 import {
   createFinikPayment,
@@ -37,6 +58,7 @@ import type {
   Product,
   PromoCode,
   Review,
+  SortOption,
   StoreBranch,
 } from './src/types/store';
 import {
@@ -276,7 +298,7 @@ type OrderRequestBody = {
 type PreparedOrder = { ok: true; order: Order } | { ok: false; error: string };
 
 /** Validates a checkout request against current prices and stock and builds the order (not saved, stock untouched). */
-function prepareOrder(db: StoreDatabase, body: OrderRequestBody): PreparedOrder {
+async function prepareOrder(db: StoreDatabase, body: OrderRequestBody): Promise<PreparedOrder> {
   const {
     customerName,
     customerPhone,
@@ -300,13 +322,20 @@ function prepareOrder(db: StoreDatabase, body: OrderRequestBody): PreparedOrder 
     return { ok: false, error: 'Корзина пуста.' };
   }
 
+  if (items.length > 100) {
+    return { ok: false, error: 'Слишком много позиций в одном заказе.' };
+  }
+
   const safeLang: Language = isLanguage(lang) ? lang : 'ru';
   const orderItems: OrderItem[] = [];
+  // Prices and stock come from the database only (published products).
+  const products = await getProductsByIds(
+    await getProductClient(),
+    items.map((i) => String(i?.productId || ''))
+  );
 
   for (const reqItem of items) {
-    const product = db.products.find(
-      (p) => p.id === reqItem.productId && p.isPublished !== false
-    );
+    const product = products.find((p) => p.id === reqItem.productId);
     const qty = Math.floor(Number(reqItem.quantity) || 0);
     if (!product || qty <= 0) {
       return { ok: false, error: 'Один из товаров в корзине недоступен.' };
@@ -348,7 +377,7 @@ function prepareOrder(db: StoreDatabase, body: OrderRequestBody): PreparedOrder 
         })} — ${branchDisplay}`
       : branchDisplay;
 
-  const totals = calculateCartTotals(items, db.products, {
+  const totals = calculateCartTotals(items, products, {
     promoCodeInput: promoCode,
     promoCodes: db.promoCodes,
     deliveryType: mode,
@@ -379,18 +408,45 @@ function prepareOrder(db: StoreDatabase, body: OrderRequestBody): PreparedOrder 
   };
 }
 
-function reserveStock(db: StoreDatabase, order: Order): void {
-  for (const item of order.items) {
-    const prod = db.products.find((p) => p.id === item.productId);
-    if (prod) prod.stock = Math.max(0, prod.stock - item.quantity);
-  }
+async function reserveStock(order: Order): Promise<void> {
+  await adjustStock(
+    await getProductClient(),
+    order.items.map((i) => ({ productId: i.productId, delta: -i.quantity }))
+  );
 }
 
-function releaseStock(db: StoreDatabase, order: Order): void {
-  for (const item of order.items) {
-    const prod = db.products.find((p) => p.id === item.productId);
-    if (prod) prod.stock += item.quantity;
-  }
+async function releaseStock(order: Order): Promise<void> {
+  await adjustStock(
+    await getProductClient(),
+    order.items.map((i) => ({ productId: i.productId, delta: i.quantity }))
+  );
+}
+
+/** Express 4 does not catch rejected promises: route them to the error handler. */
+function wrap(fn: (req: Request, res: Response) => Promise<void> | void) {
+  return (req: Request, res: Response, next: (err?: unknown) => void) => {
+    Promise.resolve(fn(req, res)).catch(next);
+  };
+}
+
+const PRODUCT_SORTS: SortOption[] = ['popular', 'price-asc', 'price-desc', 'newest'];
+
+/** Catalog filters from the query string (shared by the public and admin listings). */
+function productQueryFrom(q: Request['query']): ProductQuery {
+  const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  const sort = str(q.sort) as SortOption;
+  return {
+    q: str(q.q).slice(0, 100) || undefined,
+    category: str(q.category) || undefined,
+    brand: str(q.brand) || undefined,
+    inStock: str(q.inStock) === '1',
+    luxury: str(q.luxury) === '1',
+    bestseller: str(q.bestseller) === '1',
+    isNew: str(q.isNew) === '1',
+    sort: PRODUCT_SORTS.includes(sort) ? sort : 'popular',
+    page: Number(q.page) || 1,
+    pageSize: Number(q.pageSize) || 24,
+  };
 }
 
 /** The order as shown to the buyer (without the cancel token). */
@@ -445,15 +501,28 @@ export function createApp() {
   });
 
   // Public bootstrap payload
-  app.get('/api/bootstrap', async (_req: Request, res: Response) => {
+  app.get('/api/bootstrap', wrap(async (_req: Request, res: Response) => {
     const db = getDb();
-    const graphResult = await fetchInstagramGraphPosts();
+    const client = await getProductClient();
+    const [graphResult, popular, bestsellers, newest, luxury] = await Promise.all([
+      fetchInstagramGraphPosts(),
+      queryProducts(client, { pageSize: 8 }),
+      queryProducts(client, { bestseller: true, pageSize: 8 }),
+      queryProducts(client, { isNew: true, sort: 'newest', pageSize: 8 }),
+      queryProducts(client, { luxury: true, pageSize: 8 }),
+    ]);
     const combinedPosts = [...graphResult.posts, ...db.instagramPosts];
+    // Only a showcase goes to every visitor; the catalog is paged via /api/products.
+    const featured = new Map<string, Product>();
+    for (const p of [...popular.items, ...bestsellers.items, ...newest.items, ...luxury.items]) {
+      featured.set(p.id, p);
+    }
 
     res.json({
       brands: db.brands,
       categories: [...db.categories].sort((a, b) => a.sortOrder - b.sortOrder),
-      products: db.products.filter((p) => p.isPublished !== false),
+      products: [...featured.values()],
+      productCount: popular.total,
       branches: sanitizeBranchesForPublic(db.branches),
       banners: db.banners.filter((b) => b.active),
       reviews: db.reviews.filter((r) => r.approved),
@@ -462,7 +531,37 @@ export function createApp() {
       promoCodes: db.promoCodes.filter((p) => p.active),
       settings: db.settings,
     });
-  });
+  }));
+
+  // ---- Public catalog: paged, filtered, full-text search ----
+  app.get('/api/products', wrap(async (req: Request, res: Response) => {
+    const page = await queryProducts(await getProductClient(), productQueryFrom(req.query));
+    // Browsers always revalidate (fresh stock and prices); only Vercel's CDN keeps a
+    // copy for 30 s so popular catalog pages do not hit the database on every visit.
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Vercel-CDN-Cache-Control', 'max-age=30, stale-while-revalidate=60');
+    res.json(page);
+  }));
+
+  // Products by id (cart, favorites, AI recommendations). Published only.
+  app.get('/api/products/by-ids', wrap(async (req: Request, res: Response) => {
+    const ids = String(req.query.ids || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 200);
+    const items = ids.length ? await getProductsByIds(await getProductClient(), ids) : [];
+    res.json({ items });
+  }));
+
+  app.get('/api/products/:slug', wrap(async (req: Request, res: Response) => {
+    const product = await getProduct(await getProductClient(), String(req.params.slug));
+    if (!product) {
+      res.status(404).json({ error: 'Товар не найден.' });
+      return;
+    }
+    res.json({ product });
+  }));
 
   // Instagram dedicated endpoint
   app.get('/api/instagram/posts', async (_req: Request, res: Response) => {
@@ -477,7 +576,7 @@ export function createApp() {
   });
 
   // Submit review
-  app.post('/api/reviews', (req: Request, res: Response) => {
+  app.post('/api/reviews', wrap(async (req: Request, res: Response) => {
     const { productId, authorName, rating, comment } = req.body as {
       productId?: string;
       authorName?: string;
@@ -491,7 +590,7 @@ export function createApp() {
     }
 
     const db = getDb();
-    const productExists = db.products.some((p) => p.id === productId);
+    const productExists = Boolean(await getProduct(await getProductClient(), String(productId)));
     if (!productExists) {
       res.status(404).json({ error: 'Товар не найден.' });
       return;
@@ -511,22 +610,23 @@ export function createApp() {
     db.reviews.unshift(newReview);
     saveDb(db);
     res.status(201).json({ review: newReview });
-  });
+  }));
 
   // Create order (server validates prices, stock, and totals); paid at pickup / on delivery
-  app.post('/api/orders', (req: Request, res: Response) => {
+  app.post('/api/orders', wrap(async (req: Request, res: Response) => {
     const db = getDb();
-    const prepared = prepareOrder(db, req.body as OrderRequestBody);
+    const prepared = await prepareOrder(db, req.body as OrderRequestBody);
     if (!prepared.ok) {
       res.status(400).json({ error: prepared.error });
       return;
     }
     const newOrder: Order = { ...prepared.order, paymentMethod: 'cash', paymentStatus: 'unpaid' };
-    reserveStock(db, newOrder);
+    await reserveStock(newOrder);
     db.orders.unshift(newOrder);
     saveDb(db);
+    await notifyOrder(newOrder, 'new', siteOrigin(req));
     res.status(201).json({ order: newOrder });
-  });
+  }));
 
   // ---- Card payments (Stripe Checkout) ----
   app.get('/api/payments/config', (_req: Request, res: Response) => {
@@ -540,14 +640,14 @@ export function createApp() {
   });
 
   // Creates the order (awaiting payment, stock reserved) and a Stripe Checkout session for it.
-  app.post('/api/checkout/stripe', async (req: Request, res: Response) => {
+  app.post('/api/checkout/stripe', wrap(async (req: Request, res: Response) => {
     if (!isStripeEnabled()) {
       res.status(503).json({ error: 'Оплата картой пока не подключена.' });
       return;
     }
     const db = getDb();
     const body = req.body as OrderRequestBody;
-    const prepared = prepareOrder(db, body);
+    const prepared = await prepareOrder(db, body);
     if (!prepared.ok) {
       res.status(400).json({ error: prepared.error });
       return;
@@ -641,7 +741,7 @@ export function createApp() {
 
       order.stripeSessionId = session.id;
       order.paymentToken = cancelToken;
-      reserveStock(db, order);
+      await reserveStock(order);
       db.orders.unshift(order);
       saveDb(db);
       res.status(201).json({ url: session.url, orderId: order.id });
@@ -659,7 +759,7 @@ export function createApp() {
         }),
       });
     }
-  });
+  }));
 
   // Called by /checkout/success: asks Stripe whether the session was paid and records it.
   app.get('/api/checkout/stripe/session', async (req: Request, res: Response) => {
@@ -684,6 +784,7 @@ export function createApp() {
         order.paidAt = new Date().toISOString();
         if (order.status === 'new') order.status = 'confirmed';
         saveDb(db);
+        await notifyOrder(order, 'paid', siteOrigin(req));
       }
       res.json({ paid, order: publicOrder(order) });
     } catch (err) {
@@ -719,11 +820,12 @@ export function createApp() {
         order.paymentStatus = 'paid';
         order.paidAt = new Date().toISOString();
         if (order.status === 'new') order.status = 'confirmed';
+        await notifyOrder(order, 'paid', siteOrigin(req));
       } else {
         if (session.status === 'open') await stripe.checkout.sessions.expire(session.id);
         order.paymentStatus = 'cancelled';
         order.status = 'cancelled';
-        releaseStock(db, order);
+        await releaseStock(order);
       }
       saveDb(db);
       res.json({ order: publicOrder(order) });
@@ -737,7 +839,7 @@ export function createApp() {
   // The browser sends only product ids + quantities (prepareOrder ignores anything else):
   // prices, discount, delivery and the total come from the database on the server.
   // The order turns "paid" ONLY in the signed webhook below, never from the browser.
-  app.post('/api/checkout/finik', async (req: Request, res: Response) => {
+  app.post('/api/checkout/finik', wrap(async (req: Request, res: Response) => {
     const cfg = finikConfig();
     if (!cfg) {
       res.status(503).json({ error: 'Оплата через Finik пока не подключена.' });
@@ -745,7 +847,7 @@ export function createApp() {
     }
     const db = getDb();
     const body = req.body as OrderRequestBody;
-    const prepared = prepareOrder(db, body);
+    const prepared = await prepareOrder(db, body);
     if (!prepared.ok) {
       res.status(400).json({ error: prepared.error });
       return;
@@ -775,7 +877,7 @@ export function createApp() {
         lang: lang === 'kg' ? 'ky' : lang === 'en' ? 'en' : 'ru',
         merchantName: 'NOVANTE Skincare',
       });
-      reserveStock(db, order);
+      await reserveStock(order);
       db.orders.unshift(order);
       saveDb(db);
       res.status(201).json({ url: paymentUrl, orderId: order.id });
@@ -790,11 +892,11 @@ export function createApp() {
         }),
       });
     }
-  });
+  }));
 
   // Finik calls this after a SUCCESSFUL payment (it sends nothing for failed ones).
   // Order of checks: signature (Finik's public key) → our account → our order → exact amount.
-  app.post('/api/payment/webhook', (req: Request, res: Response) => {
+  app.post('/api/payment/webhook', wrap(async (req: Request, res: Response) => {
     const cfg = finikConfig();
     if (!cfg) {
       res.status(503).json({ error: 'Finik is not configured.' });
@@ -875,19 +977,20 @@ export function createApp() {
 
     // Idempotent: Finik retries deliveries; only the first one changes anything.
     if (order.paymentStatus !== 'paid') {
-      if (order.paymentStatus === 'cancelled') reserveStock(db, order); // paid after we expired it
+      if (order.paymentStatus === 'cancelled') await reserveStock(order); // paid after we expired it
       order.paymentStatus = 'paid';
       order.paidAt = new Date().toISOString();
       order.finikTransactionId = payload.transactionId;
       if (order.status === 'new' || order.status === 'cancelled') order.status = 'confirmed';
       saveDb(db);
+      await notifyOrder(order, 'paid', siteOrigin(req));
     }
     res.json({ ok: true });
-  });
+  }));
 
   // Return page polls this. Read-only for the buyer: it never marks anything paid.
   // An unpaid Finik order older than FINIK_ORDER_TTL_MS is cancelled and its stock released.
-  app.get('/api/checkout/finik/status', (req: Request, res: Response) => {
+  app.get('/api/checkout/finik/status', wrap(async (req: Request, res: Response) => {
     const orderId = String(req.query.order || '');
     const token = String(req.query.token || '');
     const db = getDb();
@@ -906,14 +1009,14 @@ export function createApp() {
     ) {
       order.paymentStatus = 'cancelled';
       order.status = 'cancelled';
-      releaseStock(db, order);
+      await releaseStock(order);
       saveDb(db);
     }
     res.json({ order: publicOrder(order) });
-  });
+  }));
 
   // Server-side Google Gemini AI Beauty Assistant
-  app.post('/api/ai/chat', async (req: Request, res: Response) => {
+  app.post('/api/ai/chat', wrap(async (req: Request, res: Response) => {
     const { messages, language } = req.body as {
       messages?: Array<{ role: 'user' | 'assistant'; text: string }>;
       language?: Language;
@@ -936,8 +1039,23 @@ export function createApp() {
     const db = getDb();
     const safeLang: Language = isLanguage(language) ? language : 'ru';
 
-    const catalogSnapshot = db.products
-      .filter((p) => p.isPublished !== false)
+    // The whole catalog can't go into the prompt (15 000+ items): give the model the products
+    // matching the customer's recent words, plus in-stock bestsellers as a fallback.
+    const productClient = await getProductClient();
+    const recentUserText = messages
+      .filter((m) => m.role === 'user')
+      .slice(-3)
+      .map((m) => String(m.text || ''))
+      .join(' ')
+      .slice(0, 500);
+    const [matched, popularPicks] = await Promise.all([
+      queryProducts(productClient, { q: recentUserText, matchAny: true, pageSize: 40 }),
+      queryProducts(productClient, { inStock: true, pageSize: 20 }),
+    ]);
+    const snapshotProducts = new Map<string, Product>();
+    for (const p of [...matched.items, ...popularPicks.items]) snapshotProducts.set(p.id, p);
+
+    const catalogSnapshot = [...snapshotProducts.values()]
       .map((p) => ({
         id: p.id,
         nameRu: p.name.ru,
@@ -1050,9 +1168,8 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
           recommendedProductIds?: string[];
         };
 
-        const validIds = new Set(db.products.map((p) => p.id));
         const safeRecommendedIds = Array.isArray(parsed.recommendedProductIds)
-          ? parsed.recommendedProductIds.filter((id) => validIds.has(id)).slice(0, 4)
+          ? parsed.recommendedProductIds.filter((id) => snapshotProducts.has(id)).slice(0, 4)
           : [];
 
         res.json({
@@ -1065,6 +1182,7 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
               ko: '피부 타입과 가장 중요하게 생각하시는 스킨케어 고민을 알려 주시겠어요?',
             }),
           recommendedProductIds: safeRecommendedIds,
+          recommendedProducts: safeRecommendedIds.map((id) => snapshotProducts.get(id)!),
         });
         return;
       } catch (err) {
@@ -1085,7 +1203,7 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
           ko: 'AI 상담사가 현재 바쁩니다. 잠시 후 다시 시도하시거나 WhatsApp으로 상담원에게 문의해 주세요.',
         }),
     });
-  });
+  }));
 
   // Admin auth status
   app.get('/api/admin/auth-status', (_req: Request, res: Response) => {
@@ -1189,9 +1307,12 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
   });
 
   // Admin protected dashboard fetch
-  app.get('/api/admin/dashboard', requireAdmin, async (_req: Request, res: Response) => {
+  app.get('/api/admin/dashboard', requireAdmin, wrap(async (_req: Request, res: Response) => {
     const db = getDb();
-    const graphResult = await fetchInstagramGraphPosts();
+    const [graphResult, stats] = await Promise.all([
+      fetchInstagramGraphPosts(),
+      productStats(await getProductClient()),
+    ]);
     const completedOrActiveOrders = db.orders.filter((o) => o.status !== 'cancelled');
     const totalRevenueKgs = completedOrActiveOrders.reduce((sum, o) => sum + o.totalKgs, 0);
     const averageCheckKgs =
@@ -1202,7 +1323,8 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
     res.json({
       brands: db.brands,
       categories: db.categories,
-      products: db.products,
+      // Products are listed page by page via GET /api/admin/products.
+      productStats: stats,
       branches: db.branches,
       banners: db.banners,
       instagramPosts: db.instagramPosts,
@@ -1211,14 +1333,93 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
       promoCodes: db.promoCodes,
       orders: db.orders,
       settings: db.settings,
+      telegramConfigured: telegramConfig() !== null,
       analytics: {
         totalRevenueKgs,
         ordersCount: db.orders.length,
         averageCheckKgs,
-        lowStockCount: db.products.filter((p) => p.stock <= 5).length,
+        lowStockCount: stats.lowStock,
       },
     });
-  });
+  }));
+
+  // Admin: send a test message to the configured Telegram chat(s).
+  app.post('/api/admin/telegram/test', requireAdmin, wrap(async (_req: Request, res: Response) => {
+    const cfg = telegramConfig();
+    if (!cfg) {
+      res.status(400).json({
+        error: 'Telegram не настроен: добавьте TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_ID в переменные окружения.',
+      });
+      return;
+    }
+    const ok = await sendTelegramMessage(
+      cfg,
+      '🔔 <b>NOVANTÉ</b>: тестовое сообщение. Уведомления о новых заказах будут приходить сюда.'
+    );
+    if (!ok) {
+      res.status(502).json({
+        error:
+          'Telegram не принял сообщение. Проверьте токен и chat id, и что вы написали боту /start (для группы — что бот добавлен в неё).',
+      });
+      return;
+    }
+    res.json({ ok: true });
+  }));
+
+  // Admin: paged product list (all products, including unpublished)
+  app.get('/api/admin/products', requireAdmin, wrap(async (req: Request, res: Response) => {
+    const sample = String(req.query.sample || '');
+    const lowStock = String(req.query.lowStock || '') === '1';
+    const page = await queryProducts(await getProductClient(), {
+      ...productQueryFrom(req.query),
+      includeUnpublished: true,
+      sample: sample === 'yes' || sample === 'no' ? sample : undefined,
+      maxStock: lowStock ? 5 : undefined,
+    });
+    res.json(page);
+  }));
+
+  // Admin: export products as spreadsheet rows, page by page (the browser builds the file).
+  app.get('/api/admin/products/export', requireAdmin, wrap(async (req: Request, res: Response) => {
+    const page = await queryProducts(await getProductClient(), {
+      includeUnpublished: true,
+      sort: 'newest',
+      page: Number(req.query.page) || 1,
+      pageSize: 100,
+    });
+    res.json({ fields: IMPORT_FIELDS, rows: page.items.map(productToRow), page: page.page, pages: page.pages, total: page.total });
+  }));
+
+  // Admin: bulk import / update from Excel or CSV (rows parsed in the browser, ≤ 1000 per call)
+  app.post('/api/admin/products/import', requireAdmin, wrap(async (req: Request, res: Response) => {
+    const { rows, createMissing } = req.body as { rows?: ImportRow[]; createMissing?: boolean };
+    if (!Array.isArray(rows) || rows.length === 0) {
+      res.status(400).json({ error: 'Нет строк для импорта.' });
+      return;
+    }
+    if (rows.length > MAX_IMPORT_ROWS) {
+      res.status(400).json({ error: `Не больше ${MAX_IMPORT_ROWS} строк за один запрос.` });
+      return;
+    }
+    const clean: ImportRow[] = rows.map((r, i) => {
+      const fields: ImportRow['fields'] = {};
+      for (const f of IMPORT_FIELDS) {
+        const v = r?.fields?.[f];
+        if (v !== undefined && v !== null) fields[f] = String(v).slice(0, 5000);
+      }
+      return { row: Number(r?.row) || i + 1, fields };
+    });
+    const db = getDb();
+    const result = await importProducts(await getProductClient(), db, clean, {
+      createMissing: createMissing !== false,
+    });
+    if (result.storeChanged) {
+      saveDb(db);
+      await flushWrites();
+    }
+    const { storeChanged: _changed, ...body } = result;
+    res.json(body);
+  }));
 
   // Secure image upload (JSON base64 payload, MIME + size checked, persisted in SQLite & disk)
   app.post('/api/upload', requireAdmin, (req: Request, res: Response) => {
@@ -1272,7 +1473,7 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
   });
 
   // Admin: Products CRUD
-  app.post('/api/admin/products', requireAdmin, (req: Request, res: Response) => {
+  app.post('/api/admin/products', requireAdmin, wrap(async (req: Request, res: Response) => {
     const body = req.body as Partial<Product>;
     const ruName = body.name?.ru?.trim() || body.name?.kg?.trim() || '';
     const kgName = body.name?.kg?.trim() || ruName;
@@ -1334,20 +1535,24 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
       createdAt: new Date().toISOString(),
     };
 
-    db.products.unshift(newProduct);
-    saveDb(db);
+    const client = await getProductClient();
+    if (body.sku?.trim() && (await getProductsBySkus(client, [newProduct.sku])).size > 0) {
+      res.status(400).json({ error: `Товар с артикулом ${newProduct.sku} уже есть.` });
+      return;
+    }
+    await upsertProducts(client, [newProduct]);
     res.status(201).json({ product: newProduct });
-  });
+  }));
 
-  app.put('/api/admin/products/:id', requireAdmin, (req: Request, res: Response) => {
+  app.put('/api/admin/products/:id', requireAdmin, wrap(async (req: Request, res: Response) => {
     const db = getDb();
-    const index = db.products.findIndex((p) => p.id === req.params.id);
-    if (index === -1) {
+    const client = await getProductClient();
+    const existing = await getProduct(client, String(req.params.id), true);
+    if (!existing || existing.id !== req.params.id) {
       res.status(404).json({ error: 'Товар не найден.' });
       return;
     }
 
-    const existing = db.products[index];
     const body = req.body as Partial<Product>;
     const brand = body.brandSlug ? db.brands.find((b) => b.slug === body.brandSlug) : undefined;
     const candidateName = body.name?.ru?.trim() || body.name?.kg?.trim();
@@ -1399,26 +1604,28 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
       isSample: body.isSample !== undefined ? Boolean(body.isSample) : false,
     };
 
-    db.products[index] = updated;
-    saveDb(db);
+    if (updated.sku !== existing.sku && updated.sku) {
+      const clash = (await getProductsBySkus(client, [updated.sku])).get(updated.sku);
+      if (clash && clash.id !== existing.id) {
+        res.status(400).json({ error: `Артикул ${updated.sku} уже занят другим товаром.` });
+        return;
+      }
+    }
+    await upsertProducts(client, [updated]);
     res.json({ product: updated });
-  });
+  }));
 
-  app.post('/api/admin/products/clear-samples', requireAdmin, (_req: Request, res: Response) => {
-    const db = getDb();
-    const before = db.products.length;
-    db.products = db.products.filter((p) => !p.isSample);
-    const removedCount = before - db.products.length;
-    saveDb(db);
-    res.json({ removedCount, remainingCount: db.products.length });
-  });
+  app.post('/api/admin/products/clear-samples', requireAdmin, wrap(async (_req: Request, res: Response) => {
+    const client = await getProductClient();
+    const removedCount = await deleteSampleProducts(client);
+    const stats = await productStats(client);
+    res.json({ removedCount, remainingCount: stats.total });
+  }));
 
-  app.delete('/api/admin/products/:id', requireAdmin, (req: Request, res: Response) => {
-    const db = getDb();
-    db.products = db.products.filter((p) => p.id !== req.params.id);
-    saveDb(db);
+  app.delete('/api/admin/products/:id', requireAdmin, wrap(async (req: Request, res: Response) => {
+    await deleteProduct(await getProductClient(), String(req.params.id));
     res.json({ ok: true });
-  });
+  }));
 
   // Admin: Categories & Brands
   app.post('/api/admin/categories', requireAdmin, (req: Request, res: Response) => {
@@ -1769,6 +1976,12 @@ Instagram: ${db.settings.instagramHandle} (${db.settings.instagramUrl})
     }
     saveDb(db);
     res.json({ settings: db.settings });
+  });
+
+  // Errors from async routes (see wrap): JSON 500 instead of a hanging request.
+  app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('API error:', err);
+    if (!res.headersSent) res.status(500).json({ error: 'Внутренняя ошибка сервера. Попробуйте ещё раз.' });
   });
 
   return app;
