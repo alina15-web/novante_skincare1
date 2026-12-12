@@ -17,11 +17,29 @@ import { LegalView, type LegalPage } from './components/LegalView';
 import { LuxuryView } from './components/LuxuryView';
 import { ProductDetailView } from './components/ProductDetailView';
 import { StoresView } from './components/StoresView';
+import { categorySeo, productSeo } from './utils/seoText';
+import { useSeo } from './utils/useSeo';
 
 function AppShell() {
-  const { route: fullRoute, loading, error, refreshStore, gmpQuotaExceeded } = useStore();
+  const { route: fullRoute, loading, error, refreshStore, gmpQuotaExceeded, products, categories, brands } =
+    useStore();
   // navigate() may carry a query string (e.g. /catalog?q=…); pages match on the path.
   const route = fullRoute.split('?')[0];
+
+  // Tab title / description for product and category pages (same texts as the server sends).
+  let seo: { title: string; description: string } | null = null;
+  if (route.startsWith('/product/')) {
+    const slug = decodeURIComponent(route.slice('/product/'.length));
+    const product = products.find((p) => p.slug === slug || p.id === slug);
+    if (product) seo = productSeo(product);
+  } else if (route.startsWith('/catalog/')) {
+    const slug = decodeURIComponent(route.slice('/catalog/'.length));
+    const cat = categories.find((c) => c.slug === slug);
+    const brand = brands.find((b) => b.slug === slug);
+    if (cat) seo = categorySeo(cat.name.ru, cat);
+    else if (brand) seo = categorySeo(brand.name, { description: brand.description });
+  }
+  useSeo(seo);
 
   const renderPage = () => {
     if (route === '/' || route === '') {

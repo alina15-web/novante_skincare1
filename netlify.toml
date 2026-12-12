@@ -17,6 +17,12 @@
   status = 200
   force = true
 
+# The Netlify copy is a test host only: keep it out of search engines.
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow"
+
 [[redirects]]
   from = "/*"
   to = "/index.html"

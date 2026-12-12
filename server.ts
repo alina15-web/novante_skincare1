@@ -38,6 +38,7 @@ import {
   type ImportRow,
 } from './server/productImport.js';
 import { notifyOrder, sendTelegramMessage, telegramConfig } from './server/telegram.js';
+import { registerSeoRoutes, robotsHeaderMiddleware, setIndexHtmlProvider } from './server/seo.js';
 import { getStripe, isStripeEnabled, isStripeTestMode } from './server/stripe.js';
 import {
   createFinikPayment,
@@ -465,6 +466,9 @@ function siteOrigin(req: Request): string {
 
 export function createApp() {
   const app = express();
+  // Only the main .kg domain is indexed; test hosts (*.vercel.app, localhost) get noindex.
+  app.use(robotsHeaderMiddleware);
+  registerSeoRoutes(app);
   app.use(express.json({ limit: '25mb' }));
   app.use('/uploads', express.static(UPLOADS_DIR));
   app.use('/api', databaseMiddleware);
@@ -1999,6 +2003,11 @@ async function startServer() {
       server: { middlewareMode: true },
       appType: 'spa',
     });
+    // Product/category pages get their meta tags from the server; in development the
+    // HTML template is Vite's transformed index.html.
+    setIndexHtmlProvider((url) =>
+      vite.transformIndexHtml(url, fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8'))
+    );
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
