@@ -9,6 +9,7 @@ import {
   formatPriceKgs,
 } from '../utils/commerce';
 import { t, loc, tr } from '../utils/i18n';
+import { photoSources } from '../utils/images';
 
 export function CartDrawer() {
   const {
@@ -365,7 +366,7 @@ export function CartDrawer() {
                   return (
                     <div key={item.productId} className="flex gap-4 py-4">
                       <img
-                        src={p.imageUrl}
+                        {...photoSources(p.imageUrl, '80px')}
                         alt={loc(p.name, lang)}
                         referrerPolicy="no-referrer"
                         className="h-20 w-20 shrink-0 bg-[#EEF2EF] object-cover"

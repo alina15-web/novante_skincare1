@@ -18,6 +18,7 @@ import {
   OFFICIAL_WHATSAPP_NUMBER,
 } from '../utils/commerce';
 import { t, loc, tr } from '../utils/i18n';
+import { photoSources } from '../utils/images';
 
 interface LatLngLiteral {
   lat: number;
@@ -246,7 +247,7 @@ export function StoresView() {
               <div className="aspect-[4/3] w-full overflow-hidden bg-[#EEF2EF]">
                 {branch.imageUrl ? (
                   <img
-                    src={branch.imageUrl}
+                    {...photoSources(branch.imageUrl, '(min-width: 1024px) 600px, 100vw')}
                     alt={loc(branch.name, lang)}
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-cover"

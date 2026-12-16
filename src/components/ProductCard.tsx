@@ -4,6 +4,7 @@ import { useStore } from '../context/StoreContext';
 import type { Product } from '../types/store';
 import { formatPriceKgs } from '../utils/commerce';
 import { t, loc } from '../utils/i18n';
+import { photoSources } from '../utils/images';
 
 interface ProductCardProps {
   product: Product;
@@ -42,7 +43,7 @@ export function ProductCard({ product, variant = 'light' }: ProductCardProps) {
         >
           {!imgFailed && product.imageUrl ? (
             <img
-              src={product.imageUrl}
+              {...photoSources(product.imageUrl, '(min-width: 1024px) 400px, 50vw')}
               alt={loc(product.name, lang)}
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}

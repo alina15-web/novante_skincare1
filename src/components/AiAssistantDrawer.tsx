@@ -7,6 +7,7 @@ import {
   OFFICIAL_WHATSAPP_NUMBER,
 } from '../utils/commerce';
 import { t, loc, tr } from '../utils/i18n';
+import { photoSources } from '../utils/images';
 import type { Product } from '../types/store';
 
 interface ChatMessage {
@@ -247,7 +248,7 @@ export function AiAssistantDrawer() {
                           >
                             <div className="flex items-center gap-3 min-w-0">
                               <img
-                                src={prod.imageUrl}
+                                {...photoSources(prod.imageUrl, '48px')}
                                 alt={loc(prod.name, lang)}
                                 referrerPolicy="no-referrer"
                                 className="h-12 w-12 shrink-0 object-cover bg-[#EEF2EF]"

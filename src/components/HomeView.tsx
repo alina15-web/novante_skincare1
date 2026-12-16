@@ -7,6 +7,7 @@ import {
   OFFICIAL_WHATSAPP_NUMBER,
 } from '../utils/commerce';
 import { t, loc, tr } from '../utils/i18n';
+import { photoSources } from '../utils/images';
 import { ProductCard } from './ProductCard';
 
 // 1344×756 (16:9). Brand name and slogan are part of the picture itself.
@@ -306,7 +307,7 @@ export function HomeView() {
                   <div className="flex items-start gap-4">
                     {branch.imageUrl ? (
                       <img
-                        src={branch.imageUrl}
+                        {...photoSources(branch.imageUrl, '80px')}
                         alt={loc(branch.name, lang)}
                         referrerPolicy="no-referrer"
                         className="h-16 w-20 shrink-0 object-cover bg-[#EEF2EF]"

@@ -3,6 +3,7 @@ import { ArrowLeft, Heart, MessageCircle, ShoppingBag, Star } from 'lucide-react
 import { useStore } from '../context/StoreContext';
 import { formatPriceKgs } from '../utils/commerce';
 import { t, loc, tr } from '../utils/i18n';
+import { photoSources } from '../utils/images';
 import { fetchProduct } from '../utils/productsApi';
 
 interface ProductDetailViewProps {
@@ -138,7 +139,7 @@ export function ProductDetailView({ slug }: ProductDetailViewProps) {
         <div className="lg:col-span-6">
           <div className="aspect-[4/3] w-full overflow-hidden bg-[#EEF2EF] border border-[#153E38]/10">
             <img
-              src={product.imageUrl}
+              {...photoSources(product.imageUrl, '(min-width: 1024px) 600px, 100vw')}
               alt={loc(product.name, lang)}
               referrerPolicy="no-referrer"
               className="h-full w-full object-cover"
