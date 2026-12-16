@@ -26,6 +26,7 @@ import type {
   StoreBranch,
 } from '../types/store';
 import { formatPriceKgs } from '../utils/commerce';
+import { compressImage } from '../utils/compressImage';
 import { catalogQueryString, type ProductPage } from '../utils/productsApi';
 import { Pagination } from './CatalogView';
 import { ProductImportPanel } from './ProductImportPanel';
@@ -267,12 +268,13 @@ export function AdminView() {
     setUploadingImage(true);
     setActionError(null);
     try {
+      const photo = await compressImage(file);
       const dataBase64 = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result || ''));
         reader.onerror = () =>
           reject(new Error(isKg ? 'Файлды окуу мүмкүн болгон жок.' : 'Не удалось прочитать файл.'));
-        reader.readAsDataURL(file);
+        reader.readAsDataURL(photo);
       });
 
       const res = await fetch('/api/upload', {
@@ -282,11 +284,11 @@ export function AdminView() {
         },
         body: JSON.stringify({
           filename: file.name,
-          mimeType: file.type,
+          mimeType: photo.type,
           dataBase64,
         }),
       });
-      const data = (await res.json()) as { url?: string; error?: string };
+      const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
       if (!res.ok || !data.url) {
         throw new Error(
           data.error || (isKg ? 'Сүрөттү жүктөөдө ката кетти.' : 'Ошибка загрузки файла.')
