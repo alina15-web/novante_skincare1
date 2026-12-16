@@ -298,7 +298,7 @@ export function CatalogView({ initialCategorySlug, favoritesOnly = false }: Cata
         </div>
       ) : (
         <div
-          className={`mt-6 grid grid-cols-1 gap-6 transition-opacity sm:grid-cols-2 lg:grid-cols-3 ${
+          className={`mt-6 grid grid-cols-2 gap-2.5 transition-opacity md:gap-6 lg:grid-cols-3 ${
             loading ? 'opacity-60' : ''
           }`}
         >

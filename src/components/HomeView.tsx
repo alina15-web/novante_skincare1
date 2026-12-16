@@ -191,7 +191,7 @@ export function HomeView() {
             <p className="text-sm text-[#0E2B26]/75">{labels.noProductsFound}</p>
           </div>
         ) : (
-          <div className="mt-10 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-6 grid grid-cols-2 gap-2.5 md:mt-10 md:gap-6 lg:grid-cols-4">
             {showcaseProducts.map((product) => (
               <ProductCard key={product.id} product={product} />
             ))}
@@ -280,7 +280,7 @@ export function HomeView() {
           </div>
 
           {luxuryProducts.length > 0 && (
-            <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-3">
+            <div className="mt-6 grid grid-cols-2 gap-2.5 md:mt-10 md:grid-cols-3 md:gap-6">
               {luxuryProducts.map((product) => (
                 <ProductCard key={product.id} product={product} variant="luxury" />
               ))}

@@ -28,7 +28,7 @@ export function ProductCard({ product, variant = 'light' }: ProductCardProps) {
 
   return (
     <article
-      className={`group flex flex-col justify-between transition-transform duration-200 hover:-translate-y-0.5 ${
+      className={`group flex min-w-0 flex-col justify-between transition-transform duration-200 hover:-translate-y-0.5 ${
         isLuxuryTheme
           ? 'bg-[#10312C] border border-[#D9C7A0]/25 text-white'
           : 'bg-white border border-[#153E38]/12 text-[#0E2B26]'
@@ -50,11 +50,11 @@ export function ProductCard({ product, variant = 'light' }: ProductCardProps) {
               loading="lazy"
             />
           ) : (
-            <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#153E38]/15 via-[#B7CBB8]/25 to-[#D9C7A0]/20 p-6 text-center">
-              <span className="font-editorial text-xl tracking-wide text-[#153E38]">
+            <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-[#153E38]/15 via-[#B7CBB8]/25 to-[#D9C7A0]/20 p-3 text-center md:p-6">
+              <span className="font-editorial text-base tracking-wide md:text-xl text-[#153E38]">
                 {product.brandName}
               </span>
-              <span className="mt-1 text-xs text-[#0E2B26]/70">{loc(product.name, lang)}</span>
+              <span className="mt-1 line-clamp-2 text-[11px] text-[#0E2B26]/70 md:text-xs">{loc(product.name, lang)}</span>
             </div>
           )}
 
@@ -62,7 +62,7 @@ export function ProductCard({ product, variant = 'light' }: ProductCardProps) {
             type="button"
             onClick={() => toggleFavorite(product.id)}
             aria-label={`${labels.navFavorites}: ${loc(product.name, lang)}`}
-            className={`absolute top-3 right-3 flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+            className={`absolute top-2 right-2 flex h-9 w-9 md:top-3 md:right-3 md:h-10 md:w-10 items-center justify-center rounded-full transition-colors ${
               isFav
                 ? 'bg-[#153E38] text-white'
                 : 'bg-white/90 text-[#0E2B26] hover:bg-white'
@@ -72,9 +72,9 @@ export function ProductCard({ product, variant = 'light' }: ProductCardProps) {
           </button>
         </div>
 
-        <div className="p-5">
+        <div className="p-2.5 md:p-5">
           <div
-            className={`flex flex-wrap items-center gap-2 text-xs ${
+            className={`flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] md:gap-2 md:text-xs ${
               isLuxuryTheme ? 'text-[#D9C7A0]' : 'text-[#153E38]/75'
             }`}
           >
@@ -85,13 +85,13 @@ export function ProductCard({ product, variant = 'light' }: ProductCardProps) {
                 <span>{product.volume}</span>
               </>
             )}
-            <span aria-hidden="true">·</span>
-            <span className={inStock ? '' : 'opacity-70'}>
+            <span aria-hidden="true" className="hidden md:inline">·</span>
+            <span className={`w-full md:w-auto ${inStock ? '' : 'opacity-70'}`}>
               {inStock ? `${labels.inStock} (${product.stock})` : labels.outOfStock}
             </span>
           </div>
 
-          <h3 className="mt-2 line-clamp-2 text-lg font-medium leading-snug">
+          <h3 className="mt-1.5 line-clamp-2 text-[13px] font-medium leading-snug break-words md:mt-2 md:text-lg">
             <a
               href={`/product/${product.slug}`}
               onClick={(e) => {
@@ -105,7 +105,7 @@ export function ProductCard({ product, variant = 'light' }: ProductCardProps) {
           </h3>
 
           <p
-            className={`mt-2 line-clamp-2 text-sm leading-relaxed ${
+            className={`mt-2 hidden text-sm leading-relaxed md:line-clamp-2 ${
               isLuxuryTheme ? 'text-white/75' : 'text-[#0E2B26]/70'
             }`}
           >
@@ -115,13 +115,13 @@ export function ProductCard({ product, variant = 'light' }: ProductCardProps) {
       </div>
 
       <div
-        className={`border-t px-5 py-4 ${
+        className={`border-t p-2.5 md:px-5 md:py-4 ${
           isLuxuryTheme ? 'border-[#D9C7A0]/20' : 'border-[#153E38]/10'
         }`}
       >
-        <div className="flex items-baseline justify-between gap-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 md:gap-x-3">
           <span
-            className={`tabular-nums text-lg font-semibold ${
+            className={`tabular-nums whitespace-nowrap text-sm font-semibold md:text-lg ${
               isLuxuryTheme ? 'text-[#D9C7A0]' : 'text-[#153E38]'
             }`}
           >
@@ -133,7 +133,7 @@ export function ProductCard({ product, variant = 'light' }: ProductCardProps) {
               e.preventDefault();
               navigate(`/product/${product.slug}`);
             }}
-            className={`text-xs font-medium underline underline-offset-4 whitespace-nowrap shrink-0 ${
+            className={`text-[11px] font-medium underline underline-offset-4 md:text-xs whitespace-nowrap shrink-0 ${
               isLuxuryTheme
                 ? 'text-white/85 hover:text-[#D9C7A0]'
                 : 'text-[#153E38] hover:text-[#0E2B26]'
@@ -143,12 +143,12 @@ export function ProductCard({ product, variant = 'light' }: ProductCardProps) {
           </a>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+        <div className="mt-2 flex flex-col gap-1.5 md:mt-3 md:flex-row md:flex-wrap md:items-center">
           <button
             type="button"
             disabled={!inStock}
             onClick={() => addToCart(product.id, 1)}
-            className={`flex grow-[3] items-center justify-center gap-1.5 px-2.5 py-2.5 text-[11px] font-medium transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45 ${
+            className={`flex min-h-9 items-center justify-center gap-1.5 px-1.5 py-1.5 text-[11px] font-medium leading-tight transition-colors md:grow-[3] md:px-2.5 md:py-2.5 md:whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45 ${
               isLuxuryTheme
                 ? 'bg-[#D9C7A0] text-[#0E2B26] hover:bg-[#e5d5b3]'
                 : 'bg-[#153E38] text-white hover:bg-[#10312C]'
@@ -161,7 +161,7 @@ export function ProductCard({ product, variant = 'light' }: ProductCardProps) {
           <button
             type="button"
             onClick={() => triggerWhatsAppProductOrder(product)}
-            className={`flex grow items-center justify-center gap-1.5 border px-2.5 py-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+            className={`flex min-h-9 items-center justify-center gap-1.5 border px-1.5 py-1.5 text-[11px] font-medium leading-tight transition-colors md:grow md:px-2.5 md:py-2.5 md:whitespace-nowrap ${
               isLuxuryTheme
                 ? 'border-[#D9C7A0]/50 text-[#D9C7A0] hover:bg-[#D9C7A0]/10'
                 : 'border-[#153E38]/30 text-[#153E38] hover:bg-[#B7CBB8]/25'

@@ -54,7 +54,7 @@ export function LuxuryView() {
             })}
           </p>
         ) : (
-          <div className="grid grid-cols-1 gap-8 md:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-2 gap-2.5 md:gap-8 lg:grid-cols-3">
             {luxuryProducts.map((product) => (
               <ProductCard key={product.id} product={product} variant="luxury" />
             ))}
