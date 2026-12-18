@@ -5,6 +5,7 @@
 //                       several ids may be separated by commas
 // A failed notification never breaks the order: it is logged and skipped.
 import type { Order } from '../src/types/store';
+import { paymentMethodLabel } from '../src/utils/payments.js';
 
 export interface TelegramConfig {
   token: string;
@@ -26,23 +27,26 @@ const esc = (s: unknown) =>
 
 const som = (n: number) => `${new Intl.NumberFormat('ru-RU').format(Math.round(n))} сом`;
 
-const PAYMENT_LABEL: Record<string, string> = {
-  cash: 'При получении',
-  card: 'Картой онлайн (Stripe)',
-  finik: 'Оплата по QR (Finik)',
-};
-
 /** How the paid message names the payment: «оплачен через Finik!». */
 const PAID_VIA: Record<string, string> = {
   card: 'картой онлайн (Stripe)',
   finik: 'через Finik',
 };
 
-function paymentStatusLabel(order: Order): string {
-  if (order.paymentStatus === 'paid') return 'Оплачено ✅';
-  if ((order.paymentMethod || 'cash') === 'cash') return 'Оплата при получении';
-  if (order.paymentStatus === 'cancelled') return 'Оплата не прошла';
-  return 'Ожидает оплаты';
+/**
+ * «Способ оплаты» line: the method the buyer chose, plus a status only where it tells the manager
+ * something (online payments, an MBank transfer still to arrive), so nothing is said twice.
+ */
+function paymentLine(order: Order): string {
+  const method = order.paymentMethod || 'cash';
+  let label = esc(paymentMethodLabel(method, 'ru'));
+  if (method === 'branch' && order.branchLabel) label += ` (${esc(order.branchLabel)})`;
+  if (order.paymentStatus === 'paid') return `${label} — <b>Оплачено ✅</b>`;
+  if (method === 'card' || method === 'finik') {
+    return `${label} — <b>${order.paymentStatus === 'cancelled' ? 'Оплата не прошла' : 'Ожидает оплаты'}</b>`;
+  }
+  if (method === 'mbank') return `<b>${label}</b> — ожидает перевода`;
+  return `<b>${label}</b>`;
 }
 
 /** Kyrgyz numbers in one shape: +996 555 123 456. Anything else is left as the buyer typed it. */
@@ -70,7 +74,6 @@ export function formatOrderMessage(order: Order): string {
     order.deliveryType === 'delivery'
       ? `Доставка: ${esc(order.deliveryAddress || '')}`
       : `Самовывоз: ${esc(order.branchLabel)}`;
-  const method = PAYMENT_LABEL[order.paymentMethod || 'cash'] || esc(order.paymentMethod);
 
   const lines: string[] = [
     `🛍 <b>НОВЫЙ ЗАКАЗ #${esc(order.orderNumber)}</b>`,
@@ -78,7 +81,7 @@ export function formatOrderMessage(order: Order): string {
     `👤 <b>Клиент:</b> ${esc(order.customerName)}`,
     `📞 <b>Телефон:</b> ${phoneLine}`,
     `🚚 <b>Способ получения:</b> ${receiving}`,
-    `💳 <b>Способ оплаты:</b> ${method} — <b>${paymentStatusLabel(order)}</b>`,
+    `💳 <b>Способ оплаты:</b> ${paymentLine(order)}`,
     '',
     '📦 <b>Состав заказа:</b>',
   ];

@@ -1,5 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, HandCoins, MessageCircle, Minus, Plus, QrCode, Trash2, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  HandCoins,
+  MapPin,
+  MessageCircle,
+  Minus,
+  Plus,
+  QrCode,
+  Smartphone,
+  Store,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import type { Order, PaymentMethod, Product } from '../types/store';
 import {
@@ -9,6 +21,13 @@ import {
 } from '../utils/commerce';
 import { t, loc, tr } from '../utils/i18n';
 import { photoSources } from '../utils/images';
+import {
+  OFFLINE_PAYMENT_METHODS,
+  isOfflinePaymentMethod,
+  paymentMethodAllowed,
+  paymentMethodHint,
+  paymentMethodLabel,
+} from '../utils/payments';
 
 export function CartDrawer() {
   const {
@@ -208,7 +227,10 @@ export function CartDrawer() {
       const res = await fetch('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: orderPayload,
+        body: JSON.stringify({
+          ...JSON.parse(orderPayload),
+          paymentMethod: isOfflinePaymentMethod(paymentMethod) ? paymentMethod : 'cash',
+        }),
       });
       const data = (await res.json()) as { order?: Order; error?: string };
       if (!res.ok || !data.order) {
@@ -225,20 +247,28 @@ export function CartDrawer() {
     setSubmitting(false);
   };
 
-  // Two clear choices: QR via Finik (default, when it is connected) or pay on receipt.
+  // QR via Finik (online, default when it is connected), then the ways to pay outside the site.
+  // Paying in the boutique is offered only for pickup.
   const paymentOptions: Array<{ value: PaymentMethod; label: string; hint: string }> = [];
   if (cardPayments.finikEnabled) {
     paymentOptions.push({
       value: 'finik',
-      label: tr(lang, { ru: 'Оплата по QR (Finik)', kg: 'QR менен төлөө (Finik)', en: 'Pay by QR (Finik)', ko: 'QR 결제 (Finik)' }),
+      label: paymentMethodLabel('finik', lang),
       hint: tr(lang, { ru: 'все банки КР', kg: 'КРдин бардык банктары', en: 'all banks of Kyrgyzstan', ko: '키르기스스탄 모든 은행' }),
     });
   }
-  paymentOptions.push({
-    value: 'cash',
-    label: tr(lang, { ru: 'При получении', kg: 'Алганда төлөө', en: 'Pay on receipt', ko: '수령 시 결제' }),
-    hint: tr(lang, { ru: 'наличными или картой', kg: 'накталай же карта менен', en: 'cash or card', ko: '현금 또는 카드' }),
-  });
+  for (const value of OFFLINE_PAYMENT_METHODS) {
+    if (!paymentMethodAllowed(value, deliveryType)) continue;
+    paymentOptions.push({ value, label: paymentMethodLabel(value, lang), hint: paymentMethodHint(value, lang) });
+  }
+  const paymentIcon = (value: PaymentMethod) => {
+    const cls = 'mt-0.5 h-4 w-4 shrink-0';
+    if (value === 'finik') return <QrCode className={cls} />;
+    if (value === 'mbank') return <Smartphone className={cls} />;
+    if (value === 'boutique') return <Store className={cls} />;
+    if (value === 'branch') return <MapPin className={cls} />;
+    return <HandCoins className={cls} />;
+  };
 
   const handleWhatsAppHelp = () => {
     triggerWhatsAppMessage(
@@ -304,6 +334,12 @@ export function CartDrawer() {
                 <p>
                   <span className="font-semibold">{labels.selectBranch}:</span>{' '}
                   {completedOrder.branchLabel}
+                </p>
+                <p>
+                  <span className="font-semibold">
+                    {tr(lang, { ru: 'Способ оплаты', kg: 'Төлөө ыкмасы', en: 'Payment method', ko: '결제 방법' })}:
+                  </span>{' '}
+                  {paymentMethodLabel(completedOrder.paymentMethod, lang)}
                 </p>
                 <p className="tabular-nums text-sm font-semibold text-[#153E38]">
                   {labels.total}: {formatPriceKgs(completedOrder.totalKgs, lang)}
@@ -450,7 +486,11 @@ export function CartDrawer() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setDeliveryType('delivery')}
+                    onClick={() => {
+                      setDeliveryType('delivery');
+                      // Paying in the boutique needs pickup.
+                      if (paymentMethod === 'boutique') setPaymentMethod('cash');
+                    }}
                     className={`border px-3 py-2.5 text-xs font-medium ${
                       deliveryType === 'delivery'
                         ? 'border-[#153E38] bg-[#153E38] text-white'
@@ -557,11 +597,7 @@ export function CartDrawer() {
                               : 'border-[#153E38]/20 text-[#0E2B26] hover:border-[#153E38]/50'
                           }`}
                         >
-                          {value === 'finik' ? (
-                            <QrCode className="mt-0.5 h-4 w-4 shrink-0" />
-                          ) : (
-                            <HandCoins className="mt-0.5 h-4 w-4 shrink-0" />
-                          )}
+                          {paymentIcon(value)}
                           <span className="min-w-0">
                             <span className="block text-xs font-semibold">{label}</span>
                             <span
@@ -596,6 +632,16 @@ export function CartDrawer() {
                             </span>
                           </>
                         )}
+                      </p>
+                    )}
+                    {paymentMethod === 'mbank' && (
+                      <p className="mt-2 text-[11px] leading-relaxed text-[#0E2B26]/70">
+                        {tr(lang, {
+                          ru: 'После подтверждения заказа консультант пришлёт реквизиты MBank или QR-код для перевода.',
+                          kg: 'Буйрутма ырасталгандан кийин консультант MBank реквизиттерин же которуу үчүн QR-кодду жөнөтөт.',
+                          en: 'Once the order is confirmed, our consultant will send MBank details or a QR code for the transfer.',
+                          ko: '주문이 확인되면 상담원이 송금용 MBank 계좌 정보 또는 QR 코드를 보내 드립니다.',
+                        })}
                       </p>
                     )}
                   </fieldset>

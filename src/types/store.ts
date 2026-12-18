@@ -136,7 +136,7 @@ export interface Order {
   items: OrderItem[];
   status: OrderStatus;
   createdAt: string;
-  /** 'cash' (pay at pickup / on delivery) or 'card' (Stripe Checkout). Missing = 'cash'. */
+  /** How the buyer pays (see PaymentMethod). Missing = 'cash'. */
   paymentMethod?: PaymentMethod;
   paymentStatus?: PaymentStatus;
   stripeSessionId?: string;
@@ -153,8 +153,12 @@ export interface Order {
   telegramMessageIds?: Record<string, number>;
 }
 
-/** 'card' = Stripe Checkout, 'finik' = Finik QR / card (Kyrgyzstan). */
-export type PaymentMethod = 'cash' | 'card' | 'finik';
+/**
+ * Paid online: 'card' = Stripe Checkout, 'finik' = Finik QR / card (Kyrgyzstan).
+ * Chosen at checkout, paid outside the site: 'cash' = on receipt, 'mbank' = MBank transfer / QR
+ * in advance, 'boutique' = in the boutique at pickup, 'branch' = in the selected branch.
+ */
+export type PaymentMethod = 'cash' | 'card' | 'finik' | 'mbank' | 'boutique' | 'branch';
 export type PaymentStatus = 'unpaid' | 'pending' | 'paid' | 'cancelled';
 
 export interface SiteSettings {

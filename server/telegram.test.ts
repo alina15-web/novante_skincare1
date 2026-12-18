@@ -34,7 +34,8 @@ test('order card follows the template, escapes HTML and shows no internal ids', 
   assert.match(text, /👤 <b>Клиент:<\/b> Айгерим/);
   assert.match(text, /📞 <b>Телефон:<\/b> \+996 555 123 456 · <a href="https:\/\/wa\.me\/996555123456">WhatsApp<\/a>/);
   assert.match(text, /🚚 <b>Способ получения:<\/b> Доставка: Бишкек, Чуй 1/);
-  assert.match(text, /💳 <b>Способ оплаты:<\/b> При получении — <b>Оплата при получении<\/b>/);
+  assert.match(text, /💳 <b>Способ оплаты:<\/b> <b>Оплата при получении<\/b>\n/);
+  assert.doesNotMatch(text, /При получении —/);
   assert.match(text, /📦 <b>Состав заказа:<\/b>\n1\. Сыворотка &lt;b&gt; \(VERANUM\) — 2 шт\. × 2\s450 сом\n2\. Крем \(ORDICOSY\) — 1 шт\. × 1\s200 сом/);
   assert.match(text, /🚚 Доставка: 250 сом/);
   assert.match(text, /💰 <b>ИТОГО К ОПЛАТЕ: 6\s350 сом<\/b>$/);
@@ -59,6 +60,25 @@ test('pickup, QR payment states and comment', () => {
   assert.match(
     formatPaidMessage(withOrder({ paymentMethod: 'finik' })),
     /^✅ <b>Заказ #NV-1001 успешно оплачен через Finik!<\/b>\nСумма: 6\s350 сом$/
+  );
+});
+
+test('each payment method the buyer can choose is named once, with a status only where useful', () => {
+  const line = (patch: Partial<Order>) =>
+    formatOrderMessage(withOrder(patch)).split('\n').find((l) => l.startsWith('💳'));
+  assert.equal(line({ paymentMethod: 'mbank' }), '💳 <b>Способ оплаты:</b> <b>Перевод на MBank / QR-код</b> — ожидает перевода');
+  assert.equal(
+    line({ paymentMethod: 'boutique', deliveryType: 'pickup' }),
+    '💳 <b>Способ оплаты:</b> <b>Оплата в бутике (самовывоз)</b>'
+  );
+  assert.equal(
+    line({ paymentMethod: 'branch' }),
+    '💳 <b>Способ оплаты:</b> <b>Оплата через филиал (ТЦ «Евразия», 1 этаж, бутик 103)</b>'
+  );
+  assert.equal(line({ paymentMethod: undefined }), '💳 <b>Способ оплаты:</b> <b>Оплата при получении</b>');
+  assert.equal(
+    line({ paymentMethod: 'mbank', paymentStatus: 'paid' }),
+    '💳 <b>Способ оплаты:</b> Перевод на MBank / QR-код — <b>Оплачено ✅</b>'
   );
 });
 

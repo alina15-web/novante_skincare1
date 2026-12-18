@@ -27,6 +27,7 @@ import type {
 } from '../types/store';
 import { formatPriceKgs } from '../utils/commerce';
 import { compressImage } from '../utils/compressImage';
+import { paymentMethodLabel } from '../utils/payments';
 import { catalogQueryString, type ProductPage } from '../utils/productsApi';
 import { Pagination } from './CatalogView';
 import { ProductImportPanel } from './ProductImportPanel';
@@ -1407,7 +1408,9 @@ export function AdminView() {
                             </span>
                           ) : (
                             <span className="text-[#052F29]/70">
-                              {isKg ? 'Алганда төлөө' : 'Оплата при получении'}
+                              {isKg ? 'Төлөө: ' : 'Оплата: '}
+                              {paymentMethodLabel(ord.paymentMethod, isKg ? 'kg' : 'ru')}
+                              {ord.paymentMethod === 'branch' && ord.branchLabel ? ` (${ord.branchLabel})` : ''}
                             </span>
                           )}
                         </p>

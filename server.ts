@@ -85,6 +85,7 @@ import {
 } from './src/utils/commerce.js';
 import { isLanguage, loc, tr } from './src/utils/i18n.js';
 import { cleanAnnouncementItems } from './src/utils/announcement.js';
+import { isOfflinePaymentMethod, paymentMethodAllowed } from './src/utils/payments.js';
 
 dotenv.config();
 
@@ -249,6 +250,8 @@ type OrderRequestBody = {
   promoCode?: string;
   items?: Array<{ productId: string; quantity: number }>;
   lang?: Language;
+  /** /api/orders only: one of OFFLINE_PAYMENT_METHODS. Missing = 'cash'. */
+  paymentMethod?: unknown;
 };
 
 type PreparedOrder = { ok: true; order: Order } | { ok: false; error: string };
@@ -690,7 +693,8 @@ export function createApp() {
     res.status(201).json({ review: newReview });
   }));
 
-  // Create order (server validates prices, stock, and totals); paid at pickup / on delivery
+  // Create order (server validates prices, stock, and totals); paid outside the site in the
+  // way the buyer chose (on receipt, MBank transfer, in the boutique or at a branch).
   app.post('/api/orders', wrap(async (req: Request, res: Response) => {
     const db = getDb();
     const prepared = await prepareOrder(db, req.body as OrderRequestBody);
@@ -698,8 +702,22 @@ export function createApp() {
       res.status(400).json({ error: prepared.error });
       return;
     }
+    const requested = (req.body as OrderRequestBody)?.paymentMethod;
+    const paymentMethod = requested === undefined ? 'cash' : requested;
+    if (!isOfflinePaymentMethod(paymentMethod) || !paymentMethodAllowed(paymentMethod, prepared.order.deliveryType)) {
+      const lang = isLanguage(req.body?.lang) ? req.body.lang : 'ru';
+      res.status(400).json({
+        error: tr(lang, {
+          ru: 'Выберите доступный способ оплаты.',
+          kg: 'Жеткиликтүү төлөө ыкмасын тандаңыз.',
+          en: 'Please choose an available payment method.',
+          ko: '사용 가능한 결제 방법을 선택해 주세요.',
+        }),
+      });
+      return;
+    }
     if (!(await orderAllowed(req, res))) return;
-    const newOrder: Order = { ...prepared.order, paymentMethod: 'cash', paymentStatus: 'unpaid' };
+    const newOrder: Order = { ...prepared.order, paymentMethod, paymentStatus: 'unpaid' };
     if (!(await reserveStock(newOrder))) {
       res.status(409).json({ error: tr(isLanguage(req.body?.lang) ? req.body.lang : 'ru', SOLD_OUT_MESSAGE) });
       return;
