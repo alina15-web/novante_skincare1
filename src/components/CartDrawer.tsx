@@ -3,7 +3,6 @@ import { CheckCircle2, HandCoins, MessageCircle, Minus, Plus, QrCode, Trash2, X 
 import { useStore } from '../context/StoreContext';
 import type { Order, PaymentMethod, Product } from '../types/store';
 import {
-  buildWhatsAppOrderMessage,
   calculateCartTotals,
   formatBranchShortLabel,
   formatPriceKgs,
@@ -281,11 +280,12 @@ export function CartDrawer() {
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-6 py-6">
           {completedOrder ? (
-            <div className="border border-[#153E38]/20 bg-[#E9EFEA] p-6">
-              <div className="flex items-center gap-3 text-[#153E38]">
-                <CheckCircle2 className="h-6 w-6" />
-                <h3 className="font-editorial text-2xl font-semibold">
-                  {labels.orderSuccessTitle} · #{completedOrder.orderNumber}
+            <div className="border border-[#153E38]/20 bg-[#E9EFEA] p-5 sm:p-6" role="status">
+              <div className="flex items-start gap-3 text-[#153E38]">
+                <CheckCircle2 className="mt-1 h-6 w-6 shrink-0" />
+                <h3 className="font-editorial text-2xl font-semibold leading-tight">
+                  {labels.orderSuccessTitle}{' '}
+                  <span className="whitespace-nowrap">• #{completedOrder.orderNumber}</span>
                 </h3>
               </div>
               <p className="mt-3 text-sm leading-relaxed text-[#0E2B26]/80">
@@ -313,33 +313,18 @@ export function CartDrawer() {
               <button
                 type="button"
                 onClick={() => {
-                  const msg = buildWhatsAppOrderMessage({
-                    lang,
-                    items: completedOrder.items.map((i) => ({
-                      name: i.productName,
-                      brand: i.brandName,
-                      quantity: i.quantity,
-                      priceKgs: i.priceKgs,
-                    })),
-                    subtotalKgs: completedOrder.subtotalKgs,
-                    discountKgs: completedOrder.discountKgs,
-                    deliveryFeeKgs: completedOrder.deliveryFeeKgs,
-                    totalKgs: completedOrder.totalKgs,
-                    customerName: completedOrder.customerName,
-                    customerPhone: completedOrder.customerPhone,
-                    branchLabel: completedOrder.branchLabel,
-                    deliveryType: completedOrder.deliveryType,
-                    deliveryAddress: completedOrder.deliveryAddress,
-                    promoCode: completedOrder.promoCode,
-                    comment: completedOrder.comment,
-                    orderNumber: completedOrder.orderNumber,
-                  });
-                  triggerWhatsAppMessage(msg);
+                  setCompletedOrder(null);
+                  setIsCartOpen(false);
+                  navigate('/catalog');
                 }}
-                className="mt-6 flex w-full items-center justify-center gap-2 bg-[#153E38] px-5 py-3 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#10312C]"
+                className="mt-6 flex min-h-12 w-full items-center justify-center bg-[#153E38] px-5 py-3 text-xs font-semibold uppercase tracking-wider text-white hover:bg-[#10312C]"
               >
-                <MessageCircle className="h-4 w-4" />
-                <span>{labels.orderViaWhatsapp}</span>
+                {tr(lang, {
+                  ru: 'Вернуться в каталог',
+                  kg: 'Каталогго кайтуу',
+                  en: 'Back to catalog',
+                  ko: '카탈로그로 돌아가기',
+                })}
               </button>
             </div>
           ) : cart.length === 0 ? (
